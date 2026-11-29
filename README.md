@@ -177,7 +177,11 @@ Critic·승인·`rejected_history`가 시나리오와 상관없이 같은 칸을
 python tests/test_graph.py            # 시나리오 경로, Critic 판정, 승인·거절·수정, 거절 이력 형식, context_data 키
 python tests/test_planner_wiring.py   # 플래너 연결 (사용자 메시지, Critic 피드백 전달, 내부 반복 상한)
 python tests/test_db.py               # 장기 메모리 DB 스키마 (임시 DB 사용)
+python tests/test_purchase_advisor.py # 구매 어드바이저 (수량·후보·거절 이력 반영, 결정 저장)
+python tests/test_critic.py           # Critic 코드 검사 조건(T·A·D·PA·PB…), 커뮤니케이터 문구
 ```
+- 경로 테스트는 `tests/helpers.py`가 `CONTEXT_SOURCE=dummy`(예시 맥락), `CRITIC_MODE=dummy`(임시 Critic: 첫 검사 반려 → 통과)로 실행합니다.
+- 실제 실행에서 Critic의 Gemini 해석 검사가 엉뚱하게 반려하거나 너무 느리면 `.env`에 `CRITIC_LLM=off`를 넣으면 코드 검사만 합니다.
 
 ---
 

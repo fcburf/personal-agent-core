@@ -8,6 +8,9 @@ class CriticResult(TypedDict, total=False):
     severity: str                  # 심각도 ("low" | "medium" | "high" | "critical")
     feedback: str                  # 구체적 개선 가이드 문장
     target_agent: Optional[str]    # 재작업을 지시할 에이전트 ("planner" | "purchase_advisor" | "recall_interview")
+    details: List[Dict[str, str]]  # 화면 '자세히 보기'용 [{rule, severity, message}] (critic_nodes.run_critic)
+    scenario: str                  # 검사한 시나리오 (request_type)
+    llm_check: str                 # LLM 해석 검사 상태: checked / off / skipped (...) / failed (...)
 
 class RejectedEntry(TypedDict, total=False):
     status: str                    # 'rejected' | 'modify'
