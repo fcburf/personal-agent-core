@@ -30,7 +30,9 @@ LLM_RULES: Dict[str, Dict[str, str]] = {
         "B1": "입력 데이터에 없는 날씨·장소·사실을 근거로 씀",
     },
     "morning_briefing": {
-        "B1": "입력 데이터(weather, biometrics, calendar_events, tasks)에 없는 날씨·수면·장소·사실을 근거로 씀",
+        "B1": ("입력 데이터(weather, biometrics, calendar_events, tasks)에 없는 날씨·수면·장소·사실을 근거로 씀. "
+               "단, calendar_events에 walking_level '많음'인 일정이 있을 때의 파스·휴족시간·발 피로 안내는 "
+               "도보량 데이터에 근거한 것이므로 B1이 아님"),
         "B2": "변경 이유가 입력 데이터와 반대 (예: 맑음인데 '비가 와서')",
         "C2": "오늘 일정과 관련 없는 기억·이력(예: 과거 구매)을 근거로 씀",
         "C3": "한두 번의 기록으로 '항상 ~한다' 같은 습관을 단정함",
@@ -110,9 +112,24 @@ def _llm_check(scenario: str, state: Dict[str, Any]) -> List[dict]:
     found = []
     for f in out.findings:
         key = f.rule_id.strip().split("_")[0].upper()
-        if key in rules:   # 목록 밖 ID는 버림 (심각도는 조건표 값으로 고정)
-            found.append(cr.violation(key, f"{f.reason} → {f.fix}".strip(" →")))
+        if key not in rules:   # 목록 밖 ID는 버림 (심각도는 조건표 값으로 고정)
+            continue
+        if key == "B1" and scenario == "morning_briefing" and _is_walking_care_note(f, ctx):
+            print(" -> [LLM 해석 검사] 도보 '많음' 근거의 파스 안내를 B1로 본 판정은 제외")
+            continue
+        found.append(cr.violation(key, f"{f.reason} → {f.fix}".strip(" →")))
     return found
+
+
+# 11/29 리드 요청: 아침 브리핑의 파스·휴족시간 안내는 오늘 일정의 도보 '많음'에 근거한 기능 → B1 예외
+# (프롬프트에 예외를 적었지만 Gemini가 그래도 B1로 잡을 수 있어, 코드로 한 번 더 거른다)
+WALKING_CARE_WORDS = ("파스", "휴족", "발 피로", "다리 피로", "도보량")
+
+
+def _is_walking_care_note(finding: "LLMFinding", ctx: dict) -> bool:
+    text = f"{finding.reason} {finding.fix}"
+    heavy_today = any(e.get("walking_level") == cr.HEAVY_WALKING for e in ctx.get("calendar_events") or [])
+    return heavy_today and any(w in text for w in WALKING_CARE_WORDS)
 
 
 def _feedback(violations: List[dict]) -> str:

@@ -241,6 +241,21 @@ def test_llm_skipped_when_code_already_rejects():
     assert res["llm_check"].startswith("skipped") and res["severity"] == "high"
 
 
+def test_pas_note_on_heavy_walking_day_is_not_B1():
+    """11/29 리드 요청: 오늘 도보 '많음'이면 파스 안내를 B1로 본 Gemini 판정은 제외 (도보량이 없으면 그대로 B1)"""
+    finding = [{"rule_id": "B1", "reason": "입력에 없는 파스 안내를 넣음", "fix": "파스 문장 삭제"}]
+    heavy = dict(MORNING_CTX, calendar_events=[dict(MORNING_CTX["calendar_events"][0], walking_level="많음")])
+    state = {"request_type": "morning_briefing", "draft_proposal": morning_plan(), "messages": [], "rejected_history": []}
+    with fake_llm(FakeLLM(finding)):
+        res = cn.run_critic({**state, "context_data": heavy})
+    assert res["violated_rules"] == [] and res["llm_check"] == "checked"
+    light = dict(MORNING_CTX, calendar_events=[dict(MORNING_CTX["calendar_events"][0], walking_level="적음")])
+    with fake_llm(FakeLLM(finding)):
+        res = cn.run_critic({**state, "context_data": light})
+    assert res["violated_rules"] == ["B1_없는_데이터"]
+    assert "파스·휴족시간" in cn.LLM_RULES["morning_briefing"]["B1"]
+
+
 # ---------- 커뮤니케이터 문구 ----------
 def test_purchase_message_conclusion_reason_alternative():
     s = purchase_state()
@@ -305,10 +320,13 @@ def test_graph_with_real_critic_reaches_approval():
     from helpers import load_graph, run
     g = load_graph(name="g_real_critic")
     os.environ["CRITIC_MODE"] = "real"
+    saved = cr.impulse_signals
+    cr.impulse_signals = lambda *_a, **_k: []      # 실행 시각(23시 이후)에 따라 PA2가 걸리지 않도록 고정
     try:
         cfg, n = run(g.app, "real-critic", {"request_type": "purchase_consultation"})
     finally:
         os.environ["CRITIC_MODE"] = "dummy"
+        cr.impulse_signals = saved
     st = g.app.get_state(cfg)
     assert n.count("critic") == 1 and st.next == ("user_approval",)    # 데모 제안은 한 번에 통과
     assert st.values["critic_verdict"] == "pass" and st.values["critic_result"]["target_agent"] is None
