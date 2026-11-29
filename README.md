@@ -180,6 +180,7 @@ python tests/test_planner_wiring.py   # 플래너 연결 (사용자 메시지, C
 python tests/test_db.py               # 장기 메모리 DB 스키마 (임시 DB 사용)
 python tests/test_purchase_advisor.py # 구매 어드바이저 (수량·후보·거절 이력 반영, 결정 저장)
 python tests/test_critic.py           # Critic 코드 검사 조건(T·A·D·PA·PB…), 커뮤니케이터 문구
+python tests/test_ui.py               # 화면 도우미 (진행 단계 이름, 검토 회차, 일정 전후 비교 표)
 python tests/test_action_executor.py # 승인 후 기록 (캘린더 등록·이동 계획, 구매 결정 DB 저장, 실패해도 계속)
 ```
 - 경로 테스트는 `tests/helpers.py`가 `CONTEXT_SOURCE=dummy`(예시 맥락), `CRITIC_MODE=dummy`(임시 Critic: 첫 검사 반려 → 통과)로 실행합니다.
