@@ -86,9 +86,14 @@ def sidebar():
         llm_on = st.toggle("Critic Gemini 해석 검사", value=os.getenv("CRITIC_LLM", "on").lower() != "off",
                            help="끄면 코드 검사만 합니다 (더 빠름).")
         os.environ["CRITIC_LLM"] = "on" if llm_on else "off"
-        dummy = st.toggle("예시 데이터만 사용 (오프라인)", value=os.getenv("CONTEXT_SOURCE", "live").lower() == "dummy",
-                          help="켜면 캘린더·DB·날씨 대신 예시 데이터를 씁니다. 입력한 여행 정보는 쓰이지 않습니다.")
-        os.environ["CONTEXT_SOURCE"] = "dummy" if dummy else "live"
+        sources = {"시연 데이터 (오사카·교토 데모 초안)": "demo", "실제 데이터 (캘린더·DB·날씨)": "live",
+                   "예시 데이터 (테스트용)": "dummy"}
+        cur_src = os.getenv("CONTEXT_SOURCE", "live").lower()
+        names = list(sources)
+        pick = st.radio("맥락 데이터", names, index=list(sources.values()).index(cur_src) if cur_src in sources.values() else 1,
+                        help="시연 데이터: 장면(① 여행 전 / ② 2일 차 아침 / ③ 2일 차 저녁)마다 기준 날짜가 자동으로 바뀝니다. "
+                             "시연·예시 데이터에서는 사이드바에 입력한 여행 정보가 쓰이지 않습니다.")
+        os.environ["CONTEXT_SOURCE"] = sources[pick]
         if st.button("새 대화 시작", use_container_width=True):
             st.session_state.thread_id = f"ui-{uuid.uuid4().hex[:8]}"
             st.session_state.chat = []

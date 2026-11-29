@@ -47,7 +47,8 @@ SUPERVISOR_PROMPT = """당신은 개인 비서 시스템의 요청 라우터(Sup
    - 예: "오늘 일정 어때?", "피곤한데 스케줄 좀 조절해줘", "오늘 하루 브리핑해줘"
 2. purchase_consultation (구매 상담):
    - 물건 구매 고민, 살까 말까 추천/보류 요청, 이번 주 지출이나 예산 관련
-   - 예: "키보드 살까 말까?", "이거 사도 괜찮을까?", "지출 점검해줘"
+   - 예: "키보드 살까 말까?", "이거 사도 괜찮을까?", "지출 점검해줘",
+         "다리가 아픈데 휴족시간 몇 장 사는 게 좋을까? 내일도 많이 걸어야 해?" (일정은 수량 판단 근거일 뿐 → 구매 상담)
 3. retrospective (저녁 회고):
    - 오늘 한 일 완료 체크, 과거 구매한 물건에 대한 만족/후회 피드백
    - 예: "오늘 하루 회고하자", "일정 다 끝냈어", "지난주 산 거 써봤는데 별로야"
@@ -56,7 +57,9 @@ SUPERVISOR_PROMPT = """당신은 개인 비서 시스템의 요청 라우터(Sup
    - 예: "안녕", "너 뭐 할 줄 알아?", "심심해"
 
 [우선순위 규칙]
-- 만약 일정과 구매가 동시에 언급되면, 하루 운영을 위해 'morning_briefing'을 우선합니다.
+- 살지 말지·몇 개 살지·어떤 제품을 살지 묻는다면, 일정·걸음 수·피로가 함께 언급되어도 'purchase_consultation'입니다.
+  (일정 언급이 구매 판단의 근거로 쓰인 경우. 예: "내일도 많이 걸어야 해?"는 수량을 정하기 위한 질문)
+- 일정을 바꿔 달라는 요청이 중심이고 구매는 지나가듯 언급되면 'morning_briefing'을 우선합니다.
 - 여행 '전체' 일정을 짜 달라면 trip_planning, '오늘' 일정이면 morning_briefing입니다.
 """
 
@@ -187,6 +190,89 @@ def build_dummy_context(today=None) -> dict:
 
 
 
+# ------------------------------------------------------------------
+# 시연 데이터 (CONTEXT_SOURCE=demo) — 지인 님 「IISD_데모 일정 초안」 오사카·교토 2박 3일
+#   시연 장면마다 '오늘'이 다르므로 요청 종류로 장면을 고른다 (11/29 지인 님 동의)
+#     trip_planning         → before_trip  : 여행 전날 (아직 여행 일정·오늘 일정 없음)
+#     morning_briefing      → day2_morning : 2일 차 아침 (어제 교토에서 많이 걸음)
+#     purchase_consultation → day2_evening : 2일 차 저녁 (USJ 종일 → 다리 통증)
+#   여행 시작일: .env DEMO_TRIP_START=YYYY-MM-DD, 없으면 실제 오늘 + 1일 (장면 ①의 '오늘' = 실제 오늘)
+#   구매·지출·상품은 기존 예시 데이터 (예정 님 데이터는 튜토리얼 후 연결)
+# ------------------------------------------------------------------
+DEMO_SCENE_BY_REQUEST = {"trip_planning": "before_trip", "morning_briefing": "day2_morning",
+                         "purchase_consultation": "day2_evening"}
+
+
+def _ev(eid, title, start, end, walking, location="", adjustable=True):
+    return {"id": eid, "title": title, "start_time": start, "end_time": end, "is_fixed": True,
+            "is_adjustable": adjustable, "has_attendees": False, "location": location, "walking_level": walking}
+
+
+def build_demo_context(scene: str = "day2_morning", trip_start=None) -> dict:
+    env_start = os.getenv("DEMO_TRIP_START")
+    start = trip_start or (datetime.strptime(env_start, "%Y-%m-%d").date() if env_start
+                           else datetime.now().date() + timedelta(days=1))
+    d = lambda n: (start + timedelta(days=n)).strftime("%Y-%m-%d")      # d(0)=1일 차, d(1)=2일 차, d(2)=3일 차
+    today = d(-1) if scene == "before_trip" else d(1)
+
+    ctx = build_dummy_context()                                         # 지출·상품 형식은 기존 예시 그대로
+    ctx["today"] = today
+    ctx["trip"] = {
+        "trip_id": "trip_osaka_kyoto", "destination": "일본 오사카·교토",
+        "start_date": d(0), "end_date": d(2), "accommodation": "오사카 난바역 인근 숙소",
+        "budget": 800000, "currency": "KRW",                             # 항공료 제외
+        "wishlist": {
+            "places": ["후시미 이나리 신사", "기요미즈데라", "유니버설 스튜디오 재팬 해리포터 구역",
+                       "슈퍼 닌텐도 월드", "도톤보리"],
+            "foods": ["타코야키", "라멘", "말차 디저트", "오코노미야키"],
+            "activities": ["교토 관광", "테마파크 놀이기구", "기념품 쇼핑"],
+        },
+    }
+    day1 = [_ev("evt_d1_1", "오사카 숙소 → 교토 이동", "09:00", "10:30", "적음"),
+            _ev("evt_d1_2", "후시미 이나리 신사 관광", "10:30", "12:00", "많음", "후시미 이나리 신사"),
+            _ev("evt_d1_3", "점심 및 휴식", "12:00", "13:00", "적음"),
+            _ev("evt_d1_4", "기요미즈데라 및 주변 관광", "13:00", "15:00", "많음", "기요미즈데라"),
+            _ev("evt_d1_5", "말차 디저트 카페·휴식", "15:00", "16:30", "적음"),
+            _ev("evt_d1_6", "오사카 숙소 이동", "16:30", "18:00", "적음"),
+            _ev("evt_d1_7", "저녁 식사 및 휴식", "18:00", "20:00", "적음")]
+    day2 = [_ev("evt_d2_1", "난바 숙소 → USJ 이동", "08:30", "09:30", "보통"),
+            _ev("evt_d2_2", "해리포터 구역 관람·어트랙션", "09:30", "12:30", "많음", "유니버설 스튜디오 재팬", False),
+            _ev("evt_d2_3", "점심 및 휴식", "12:30", "13:30", "적음", "유니버설 스튜디오 재팬"),
+            _ev("evt_d2_4", "슈퍼 닌텐도 월드·어트랙션", "13:30", "17:30", "많음", "유니버설 스튜디오 재팬", False),
+            _ev("evt_d2_5", "남은 테마파크 구역 관람", "17:30", "19:00", "많음", "유니버설 스튜디오 재팬"),
+            _ev("evt_d2_6", "숙소 복귀 및 휴식", "19:00", "20:00", "보통")]
+    day3 = [_ev("evt_d3_1", "아침 식사 및 체크아웃 준비", "09:00", "10:00", "적음"),
+            _ev("evt_d3_2", "도톤보리 관광·기념품 쇼핑", "10:00", "12:00", "많음", "도톤보리"),
+            _ev("evt_d3_3", "점심 및 휴식", "12:00", "13:00", "적음"),
+            _ev("evt_d3_4", "신사이바시 쇼핑 거리", "13:00", "15:00", "많음", "신사이바시"),
+            _ev("evt_d3_5", "카페 휴식 및 짐 정리", "15:00", "16:00", "적음"),
+            _ev("evt_d3_6", "공항 이동·귀국 준비", "16:00", "18:00", "보통")]
+    short = lambda evs: [{k: e[k] for k in ("id", "title", "start_time", "end_time", "walking_level")} for e in evs]
+
+    if scene == "before_trip":                      # 여행 일정은 장면 ①에서 만드는 중
+        ctx["calendar_events"], ctx["trip_schedule"] = [], []
+        recent = [(d(-3), 7.0, 2), (d(-2), 6.8, 2), (d(-1), 7.33, 2)]
+        steps = 6000
+    else:
+        ctx["calendar_events"] = day2               # 오늘(2일 차) 일정만
+        ctx["trip_schedule"] = [{"date": d(0), "events": short(day1)}, {"date": d(1), "events": short(day2)},
+                                {"date": d(2), "events": short(day3)}]
+        recent = [(d(-1), 7.33, 2), (d(0), 5.5, 4), (d(1), 5.17, 5)]   # 여행 전날 / 1일 차 / 2일 차
+        steps = 1500 if scene == "day2_morning" else 24000
+    ctx["biometrics"] = {"recent": [{"date": dt, "sleep_type": "manual", "sleep_score": None,
+                                     "sleep_hours": h, "fatigue_level": f} for dt, h, f in recent],
+                         "steps_today": steps}
+    ctx["weather"] = [{"date": d(0), "condition": "맑음", "temp_min_c": 10, "temp_max_c": 17},
+                      {"date": d(1), "condition": "흐림", "temp_min_c": 9, "temp_max_c": 15},
+                      {"date": d(2), "condition": "맑음", "temp_min_c": 10, "temp_max_c": 16}]
+    ctx["tasks"] = []
+    ctx["spending"] = dict(ctx["spending"], trip_spent=121600,          # 여행 예산 통화(KRW) 기준 사용액
+                           records=[{"item_name": "타코야키", "category": "식품", "price": 800, "currency": "JPY",
+                                     "purchase_date": d(0), "data_source": "manual"}])
+    ctx["demo_scene"] = scene
+    return ctx
+
+
 def _collect(name: str, fn, fallback, errors: list, sources: dict):
     """데이터 소스 하나를 읽고, 실패하면 예시 데이터로 대체 + 경고 기록 (그래프가 멈추지 않게)"""
     try:
@@ -203,13 +289,24 @@ def _collect(name: str, fn, fallback, errors: list, sources: dict):
 def context_collector_node(state: AgentState):
     """여행, 캘린더, 수면·피로도, 날씨, 할 일을 수집한다 (지인 님 서비스 함수 사용).
     - CONTEXT_SOURCE=dummy 이면 예시 데이터만 사용 (테스트·오프라인 시연)
+    - CONTEXT_SOURCE=demo 이면 시연 데이터 (지인 님 데모 초안, 요청 종류별 장면·기준 날짜) — build_demo_context
     - 소스별로 실패해도 그 항목만 예시 데이터로 대체하고 계속 진행
     - context_data["data_sources"]: 항목별 live / dummy(fallback) — 화면·Critic이 실제 데이터인지 확인용
     - context_data["source_errors"]: 실패 원인 (디버깅용)"""
     print("[맥락 수집] 사용자 데이터 조회 중...")
     context = build_dummy_context()
 
-    if os.getenv("CONTEXT_SOURCE", "live").lower() == "dummy":
+    source = os.getenv("CONTEXT_SOURCE", "live").lower()
+    if source == "demo":                             # 시연 녹화용 (지인 님 데모 초안, 장면별 기준 날짜)
+        scene = DEMO_SCENE_BY_REQUEST.get(state.get("request_type"), "day2_morning")
+        context = build_demo_context(scene)
+        context["data_sources"] = {k: "demo" for k in
+                                   ("trip", "calendar_events", "trip_schedule", "biometrics", "weather", "tasks")}
+        context["source_errors"] = []
+        print(f" -> [시연 데이터] 장면={scene}, 오늘={context['today']}")
+        return {"context_data": context}
+
+    if source == "dummy":
         context["data_sources"] = {k: "dummy" for k in
                                    ("trip", "calendar_events", "trip_schedule", "biometrics", "weather", "tasks")}
         context["source_errors"] = []
@@ -325,7 +422,14 @@ def needs_approval(state: AgentState) -> bool:
         return False
     if is_after_rejection(state):
         return False
+    if is_empty_trip_plan(state):
+        return False
     return True
+
+def is_empty_trip_plan(state: AgentState) -> bool:
+    """여행 정보가 없어 플래너가 일정을 만들지 않은 경우 (days 비어 있음) → 승인할 것이 없음"""
+    p = state.get("draft_proposal") or {}
+    return state.get("request_type") == "trip_planning" and not p.get("days")
 
 def communicator_node(state: AgentState):
     """커뮤니케이터 = 문구(원형 님) + 승인 필요 여부 기록(리드).
@@ -340,6 +444,10 @@ def _communicator_message(state: AgentState):
     - "pass" / "warn"(⚠️ 경고 붙임) / "keep_original"(제안을 내보내지 않음) / general / 거절 후 — 문구는 시나리오별로 다름
     (커뮤니케이터는 draft_proposal을 바꾸지 못하므로, 거절된 계획을 다시 승인받지 않는다)"""
     print(f"[커뮤니케이터] 결론 -> 이유 -> 대안 순서로 메시지 포매팅 중... (verdict={state.get('critic_verdict')})")
+    if is_empty_trip_plan(state) and not is_after_rejection(state):
+        p = state.get("draft_proposal") or {}
+        return {"final_response": p.get("briefing_note") or "등록된 여행 정보가 없어 여행 일정을 만들 수 없어요. "
+                                  "먼저 여행지, 여행 기간, 가고 싶은 곳을 입력해 주세요."}
     return {"final_response": build_message(state, after_rejection=is_after_rejection(state))}
 
 def user_approval_node(state: AgentState):

@@ -62,6 +62,13 @@ def test_general_ends_without_approval():
     assert n == ["supervisor", "communicator"] and app.get_state(cfg).next == ()
 
 
+def test_trip_plan_without_trip_info_ends_with_guide_no_approval():
+    st = {"request_type": "trip_planning", "critic_verdict": "pass", "user_decision": {},
+          "draft_proposal": {"days": [], "briefing_note": "등록된 여행 정보가 없어 여행 일정을 생성할 수 없습니다."}}
+    out = quiet(g.communicator_node, st)
+    assert out["awaiting_approval"] is False and "여행 정보가 없어" in out["final_response"]
+
+
 # ---------- 사용자 결정 ----------
 def test_modify_records_history_resets_counter_and_adds_message():
     cfg, n = run(app, "modify", {"request_type": "morning_briefing"},
