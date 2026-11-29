@@ -66,7 +66,7 @@ SUPERVISOR_PROMPT = """당신은 개인 비서 시스템의 요청 라우터(Sup
 # 새 요청이 시작될 때마다 지난 요청의 흔적을 지우는 칸들.
 # (같은 thread_id에서 이전 요청의 user_decision="rejected"나 rework_count=3이 남아 있으면
 #  새 요청이 '거절 후'로 오인되거나 재작업 기회 없이 끝나버림)
-NEW_REQUEST_RESET = {"user_decision": {}, "rework_count": 0, "is_valid": False}
+NEW_REQUEST_RESET = {"user_decision": {}, "rework_count": 0, "is_valid": False, "action_log": []}
 
 def supervisor_node(state: AgentState):
     """소형 LLM(llm_small)을 호출하여 사용자 메시지 기반으로 요청 유형을 지능적으로 판별"""
@@ -396,23 +396,122 @@ def extract_changes(proposal: dict):
         return {k: proposal.get(k) for k in ("decision", "item", "category", "recommended")}
     return proposal.get("changes", proposal)
 
+# ------------------------------------------------------------------
+# 승인 후 실제 기록 (action_executor)
+#   ① plan_actions: 승인된 제안을 '무엇을 어디에 쓸지' 목록으로 바꾼다 (외부 호출 없음 → 테스트 가능)
+#   ② run_action  : 목록 한 건을 실제로 실행한다
+#   .env ACTION_WRITE=on 일 때만 실제 기록. 기본(off)은 기록 없이 계획만 action_log에 남긴다 (시연·테스트 안전)
+#   TODO(11/30, 지인 님 답장 후): 기록할 계정·캘린더 확정, 같은 여행을 두 번 승인할 때 중복 등록 방지
+# ------------------------------------------------------------------
+WALKING_LEVELS = ("많음", "보통", "적음")
+
+
+def _walking(block: dict, day: dict) -> str:
+    """add_trip_event는 많음/보통/적음만 받음 → 블록 값, 없으면 날짜 값, 그래도 없으면 '보통'"""
+    for v in (block.get("walking_level"), day.get("walking_level")):
+        if v in WALKING_LEVELS:
+            return v
+    return "보통"
+
+
+def plan_actions(state: AgentState) -> list:
+    req = state.get("request_type")
+    p = state.get("draft_proposal") or {}
+    ctx = state.get("context_data") or {}
+    actions = []
+
+    if req == "trip_planning":
+        # 여행 전체 일정을 날짜별로 캘린더에 등록 (도보량 포함 → 구매 상담이 캘린더에서 다시 읽음)
+        trip_id = p.get("trip_id") or (ctx.get("trip") or {}).get("trip_id") or ""
+        for day in p.get("days") or []:
+            for b in day.get("schedule_blocks") or []:
+                if b.get("task_type") == "break":          # 식사·휴식 블록은 캘린더에 올리지 않음
+                    continue
+                actions.append({
+                    "kind": "calendar.add_trip_event",
+                    "args": {"trip_id": trip_id, "title": b.get("title", ""),
+                             "start": f"{day.get('date')} {b.get('start_time')}",
+                             "end": f"{day.get('date')} {b.get('end_time')}",
+                             "walking_level": _walking(b, day)},
+                })
+
+    elif req == "morning_briefing":
+        # 오늘 바뀐 일정 중 '캘린더에 원래 있던 일정'만 시간 이동 (할 일·휴식 블록은 캘린더 일정이 아님)
+        date = p.get("date") or ctx.get("today")
+        calendar_ids = {str(e.get("id")) for e in ctx.get("calendar_events") or []}
+        blocks = {str(b.get("id")): b for b in p.get("schedule_blocks") or []}
+        for c in p.get("changed_items") or []:
+            cid = str(c.get("id"))
+            b = blocks.get(cid)
+            if cid not in calendar_ids or not b:
+                continue
+            actions.append({
+                "kind": "calendar.move_event",
+                "args": {"event_id": cid, "new_start": f"{date} {b.get('start_time')}",
+                         "new_end": f"{date} {b.get('end_time')}"},
+                "title": c.get("title") or b.get("title"),
+            })
+
+    elif req == "purchase_consultation":
+        actions.append({"kind": "db.save_purchase_decision", "args": {}})
+
+    elif req == "retrospective":
+        actions.append({"kind": "db.save_recall", "args": {}})   # TODO(서경): 회고 저장 함수 생기면 연결
+
+    return actions
+
+
+def run_action(action: dict, state: AgentState):
+    """한 건 실행. 실패하면 예외 → 호출한 쪽에서 기록 (그래프는 멈추지 않음)"""
+    kind, a = action["kind"], action["args"]
+    if kind == "calendar.add_trip_event":
+        from calendar_service import add_trip_event
+        return (add_trip_event(**a) or {}).get("id")
+    if kind == "calendar.move_event":
+        from calendar_service import move_event
+        return (move_event(**a) or {}).get("id")
+    if kind == "db.save_purchase_decision":
+        from purchase_nodes import save_purchase_decision
+        return save_purchase_decision(state, "approved")
+    raise NotImplementedError(f"{kind} 저장 함수가 아직 없습니다")
+
+
 def action_executor_node(state: AgentState):
-    """승인된 제안을 실제 외부 시스템(Google Calendar API, SQLite DB 등)에 반영하는 노드"""
+    """승인된 제안을 외부 시스템(Google Calendar, SQLite)에 반영.
+    action_log: [{kind, args, status: planned|done|skipped|failed, result|reason}] — 화면 '반영 결과' 표시용"""
     req_type = state.get("request_type")
-    proposal = state.get("draft_proposal", {})
-    print(f"[실행 에이전트] 사용자 승인 확인! 외부 시스템 반영 중... (요청: {req_type})")
-    
-    if req_type in ("morning_briefing", "trip_planning"):
-        # TODO(리드, 11/29): 지인 님 calendar_service.add_event / move_event 호출
-        #   trip_planning: 여행 전체 일정(days)을 날짜별로 캘린더에 기록
-        #   morning_briefing: 오늘 바뀐 일정만 반영
-        # → 이후 구매 상담 때 맥락 수집이 캘린더에서 남은 일정을 다시 읽음 (에이전트 간 정보 전달)
-        print(f" -> [Calendar API] 구글 캘린더 일정 반영 완료: {proposal}")
-    elif req_type in ["purchase_consultation", "retrospective"]:
-        # TODO: 장기 메모리 DB(long_term_memory.db) 저장 함수 호출
-        print(" -> [DB] SQLite 장기 메모리에 구매/회고 데이터 기록 완료")
-        
-    return {"final_response": "승인하신 제안이 캘린더 및 시스템에 성공적으로 반영되었습니다."}
+    write = os.getenv("ACTION_WRITE", "off").lower() == "on"
+    ctx = state.get("context_data") or {}
+    print(f"[실행 에이전트] 사용자 승인 확인 (요청: {req_type}, 실제 기록: {'on' if write else 'off'})")
+
+    log = []
+    for action in plan_actions(state):
+        entry = dict(action)
+        if not write:
+            entry["status"] = "planned"
+        elif (action["kind"] == "calendar.move_event"
+              and (ctx.get("data_sources") or {}).get("calendar_events") != "live"):
+            # 예시 데이터의 일정 id(evt_...)는 실제 캘린더에 없으므로 이동하지 않음
+            entry.update(status="skipped", reason="오늘 일정이 예시 데이터라 실제 캘린더 id가 없음")
+        else:
+            try:
+                entry.update(status="done", result=run_action(action, state))
+            except Exception as e:  # noqa: BLE001 — 한 건 실패로 시연이 멈추지 않도록
+                entry.update(status="failed", reason=f"{type(e).__name__}: {e}"[:200])
+        print(f" -> [{entry['status']}] {entry['kind']} {entry.get('title') or entry['args'].get('title', '')}")
+        log.append(entry)
+
+    done = sum(e["status"] == "done" for e in log)
+    failed = sum(e["status"] == "failed" for e in log)
+    if not log:
+        msg = "승인을 확인했습니다."
+    elif not write:
+        msg = f"승인을 확인했습니다. (시연 모드: 실제 기록 없이 {len(log)}건 반영 예정)"
+    elif failed:
+        msg = f"승인하신 내용 중 {done}건을 반영했고, {failed}건은 반영하지 못했습니다."
+    else:
+        msg = f"승인하신 내용 {done}건을 캘린더·기록에 반영했습니다."
+    return {"final_response": msg, "action_log": log}
 
 # ==========================================
 # [2] 조건부 라우팅 함수 (Edge)

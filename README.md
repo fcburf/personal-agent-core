@@ -104,6 +104,7 @@ personal-agent-core/
 | `user_decision` | `UserDecision` | 화면 / 승인 | **사용자의 승인 및 수정 피드백** (하단 ② 참조) |
 | `rejected_history` | `Annotated[List[RejectedEntry], operator.add]` | 승인 | 거절·수정 이력 누적, 덮어쓰지 않고 뒤에 추가됨 (D6 검사용, 하단 ③ 참조) |
 | `awaiting_approval` | `bool` | 커뮤니케이터 | 응답 뒤 사용자 승인이 필요한지. `False`면 승인 없이 종료 (일반 대화 / 원래 일정 유지 / 거절 후 안내) |
+| `action_log` | `List[Dict]` | 실행 | 승인 후 기록 결과 `[{kind, args, status, result/reason}]`. `status`: planned(기록 안 함) / done / skipped / failed. 화면 '반영 결과' 표시용 |
 
 ---
 
@@ -179,9 +180,11 @@ python tests/test_planner_wiring.py   # 플래너 연결 (사용자 메시지, C
 python tests/test_db.py               # 장기 메모리 DB 스키마 (임시 DB 사용)
 python tests/test_purchase_advisor.py # 구매 어드바이저 (수량·후보·거절 이력 반영, 결정 저장)
 python tests/test_critic.py           # Critic 코드 검사 조건(T·A·D·PA·PB…), 커뮤니케이터 문구
+python tests/test_action_executor.py # 승인 후 기록 (캘린더 등록·이동 계획, 구매 결정 DB 저장, 실패해도 계속)
 ```
 - 경로 테스트는 `tests/helpers.py`가 `CONTEXT_SOURCE=dummy`(예시 맥락), `CRITIC_MODE=dummy`(임시 Critic: 첫 검사 반려 → 통과)로 실행합니다.
 - 실제 실행에서 Critic의 Gemini 해석 검사가 엉뚱하게 반려하거나 너무 느리면 `.env`에 `CRITIC_LLM=off`를 넣으면 코드 검사만 합니다.
+- 승인 후 실제 기록은 `.env`에 `ACTION_WRITE=on`일 때만 합니다. 기본(off)은 캘린더·DB에 쓰지 않고 `action_log`에 계획(planned)만 남깁니다. 여행 일정은 블록마다 `add_trip_event`(도보량 포함, 식사·휴식 제외), 아침 브리핑은 원래 캘린더 일정만 `move_event`, 구매 상담은 `save_purchase_decision`을 부릅니다.
 
 ---
 

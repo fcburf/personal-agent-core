@@ -119,6 +119,11 @@ class AgentState(TypedDict):
     #    각 항목: {"status": "rejected"|"modify", "changes": ..., "feedback": str, "decided_at": str}
     rejected_history: Annotated[List[RejectedEntry], operator.add]
 
+    # 11. 승인 후 실제 기록 결과 (action_executor가 기록, 화면 '반영 결과' 표시용)
+    #     [{kind, args, status: planned|done|skipped|failed, result|reason}]
+    #     .env ACTION_WRITE=on 일 때만 실제 기록, 기본은 planned(계획만)
+    action_log: List[Dict[str, Any]]
+
 # ==========================================
 # 공용 도우미: 노드들이 State에서 값을 꺼낼 때 같은 방식으로 읽도록 통일
 # ==========================================
