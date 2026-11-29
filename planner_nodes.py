@@ -76,7 +76,7 @@ class TripDayBlock(BaseModel):
     start_time: str = Field(description="시작 시각 (HH:MM)")
     end_time: str = Field(description="종료 시각 (HH:MM)")
     duration_minutes: int = Field(description="소요 시간(분)")
-    title: str = Field(description="일정 제목 (이동, 관광, 식사, 휴식 등)")
+    title: str = Field(description="일정 제목 (같은 장소 연속 일정은 하나로 합치거나 세부 활동으로 명확히 구분)")
     task_type: Literal["fixed", "important", "flexible", "break"] = Field(description="블록 유형 (식사/휴식은 'break')")
     location: str = Field(default="", description="방문 장소명 (휴식/이동은 빈 문자열 '' 가능)")
     walking_level: Literal["많음", "보통", "적음"] = Field(description="해당 블록 예상 도보량 ('많음', '보통', '적음')")
@@ -172,12 +172,40 @@ def _get_expected_trip_dates(trip: Dict[str, Any]) -> List[str]:
         return []
 
 
+def _merge_consecutive_same_place_blocks(days: List[TripDayPlan]) -> None:
+    """같은 날짜 내에서 동일한 장소·제목이 연속으로 이어지면 한 블록으로 병합하여 중복 표시를 방지"""
+    walking_rank = {"적음": 0, "보통": 1, "많음": 2}
+    for day in days:
+        if len(day.schedule_blocks) <= 1:
+            continue
+        sorted_blocks = sorted(day.schedule_blocks, key=lambda b: _parse_time_to_min(b.start_time))
+        merged: List[TripDayBlock] = [sorted_blocks[0]]
+        for cur in sorted_blocks[1:]:
+            prev = merged[-1]
+            same_title = prev.title.strip() == cur.title.strip()
+            same_loc = bool(prev.location.strip()) and (prev.location.strip() == cur.location.strip())
+            # 제목이 완전히 같거나, 같은 장소의 연속 비휴식 블록이면서 제목이 중복되는 경우 병합
+            if prev.task_type != "break" and cur.task_type != "break" and (same_title or (same_loc and (prev.title in cur.title or cur.title in prev.title))):
+                prev.end_time = cur.end_time
+                s_m = _parse_time_to_min(prev.start_time)
+                e_m = _parse_time_to_min(prev.end_time)
+                if s_m >= 0 and e_m > s_m:
+                    prev.duration_minutes = e_m - s_m
+                if walking_rank.get(cur.walking_level, 1) > walking_rank.get(prev.walking_level, 1):
+                    prev.walking_level = cur.walking_level
+                if cur.note and cur.note not in prev.note:
+                    prev.note = f"{prev.note} / {cur.note}".strip(" /")
+            else:
+                merged.append(cur)
+        day.schedule_blocks = merged
+
+
 def _validate_trip_plan(
     draft: TripPlanDraftOutput,
     trip: Dict[str, Any],
     active_hours: tuple = (8 * 60, 23 * 60),
 ) -> List[str]:
-    """Critic 여행 일정 정리 조건표(T1, T2, T4, T6, 날짜별 A4·D4) 자체 검증"""
+    """Critic 여행 일정 정리 조건표(T1, T2, T4, T6, 중복 블록 방지, 날짜별 A4·D4) 자체 검증"""
     violations: List[str] = []
     expected_dates = _get_expected_trip_dates(trip)
     actual_dates = [d.date for d in draft.days]
@@ -220,7 +248,7 @@ def _validate_trip_plan(
         else:
             consecutive_heavy = 0
 
-    # 날짜별 시간 겹침(A4) 및 활동 시간(D4) 검사
+    # 날짜별 시간 겹침(A4), 활동 시간(D4), 동일 장소/제목 연속 중복 검사
     for day in draft.days:
         if not day.schedule_blocks:
             violations.append(f"[T1] {day.date}의 일정 블록(schedule_blocks)이 비어 있습니다.")
@@ -239,6 +267,10 @@ def _validate_trip_plan(
                 if s_m < prev_e:
                     violations.append(
                         f"[A4] {day.date} '{prev.title}'(~{prev.end_time})와 '{b.title}'({b.start_time}~)의 시간이 겹칩니다."
+                    )
+                if prev.title.strip() == b.title.strip():
+                    violations.append(
+                        f"[중복 블록] {day.date}에 동일한 제목('{b.title}')의 블록이 연속으로 반복됩니다. 한 블록으로 합치거나 세부 활동으로 제목을 구분하세요."
                     )
 
     return violations
@@ -400,23 +432,41 @@ def _run_trip_planning(state: Dict[str, Any], user_message: str, external_feedba
     print("[일정 플래너 - 여행 전체 모드] TripPlanProposal 생성 시작...")
     context_data = state.get("context_data", {})
     trip = context_data.get("trip") or {}
+    expected_dates = _get_expected_trip_dates(trip)
+
+    # [리뷰 반영 1] 여행 정보(trip)나 기간이 없으면 일정을 생성하지 않고 안내 문구로 종료
+    if not trip or not trip.get("destination") or not expected_dates:
+        guide_msg = "등록된 여행 정보가 없어 여행 일정을 생성할 수 없습니다. 먼저 여행지, 여행 기간, 가고 싶은 곳을 입력해 주세요."
+        print(f" -> [여행 정보 없음] 일정 생성 생략 및 안내 반환: {guide_msg}")
+        return {
+            "draft_proposal": {
+                "trip_id": trip.get("trip_id", ""),
+                "destination": trip.get("destination", ""),
+                "days": [],
+                "heavy_walking_dates": [],
+                "briefing_note": guide_msg,
+                "unresolvable_warnings": [guide_msg],
+                "remaining_violations": [],
+            }
+        }
+
     weather = context_data.get("weather") or []
     active_window = context_data.get("active_hours", "08:00-23:00")
-    expected_dates = _get_expected_trip_dates(trip)
 
     llm = llm_large.with_structured_output(TripPlanDraftOutput)
 
     system_prompt = f"""당신은 개인 비서 시스템의 '일정 에이전트(여행 플래너 모드)'입니다.
 사용자의 여행 전 입력 정보(trip)와 날씨 데이터(weather)를 바탕으로 여행 전체 날짜별 일정을 설계하세요.
 
-[필수 준수 규칙 - Critic T1~T6, A4, D4]
+[필수 준수 규칙 - Critic T1~T6, A4, D4, 블록 중복 방지]
 1. [T1] 여행 기간({trip.get('start_date')} ~ {trip.get('end_date')}) 내의 **모든 날짜**에 대해 빠짐없이 일정을 생성하고, 기간 밖 날짜는 절대 넣지 마세요.
 2. [T2] 입력된 가고 싶은 곳(wishlist.places), 먹고 싶은 것(foods), 하고 싶은 것(activities)을 동선에 맞게 최대한 모두 배치하세요. 부득이하게 빠지는 장소가 있다면 반드시 unresolvable_warnings에 그 이유를 명시하세요.
 3. [T3] 입력에 없는 장소를 "사용자가 원한 곳"이라고 지어내지 마세요.
-4. [T4] 각 날짜별 예상 도보량(walking_level: '많음'/'보통'/'적음')을 정확히 판정하고, walking_level이 '많음'인 날짜만 heavy_walking_dates에 넣으세요. (이 목록은 이후 구매 에이전트의 파스/휴족시간 수량 계산 근거가 됩니다.)
+4. [T4] 각 날짜별 예상 도보량(walking_level: '많음'/'보통'/'적음')을 정확히 판정하고, walking_level이 '많음'인 날짜만 heavy_walking_dates에 넣으세요.
 5. [T5] 비 예보(weather)가 있는 날에는 야외·도보 '많음' 일정을 피하거나 실내 위주로 배치하고, 불가피하면 note에 이유를 적으세요.
 6. [T6] 도보 '많음' 날이 3일 이상 이어지면 식사·카페·휴식 블록(task_type='break')을 반드시 포함하세요.
-7. [A4, D4] 하루 안에서 일정 시간이 겹치지 않게 하고, 활동 시간({active_window}) 내에 배치하세요.
+7. [블록 병합/제목 구분] 같은 장소에서 이어지는 일정(예: 테마파크 종일 관광)은 가급적 하나의 블록(예: 09:00~17:00)으로 합치고, 부득이 나눌 때는 '유니버설 스튜디오 재팬 (오전 어트랙션)' / '유니버설 스튜디오 재팬 (오후 퍼레이드)'처럼 제목을 명확히 구분해 같은 제목이 반복되지 않게 하세요.
+8. [A4, D4] 하루 안에서 일정 시간이 겹치지 않게 하고, 활동 시간({active_window}) 내에 배치하세요.
 """
 
     base_user_content = f"""[사용자 요청]: "{user_message}"
@@ -437,6 +487,8 @@ def _run_trip_planning(state: Dict[str, Any], user_message: str, external_feedba
             messages.append(HumanMessage(content=retry_msg))
 
         draft = llm.invoke(messages)
+        # [리뷰 반영 2] 동일 장소·제목이 연속으로 이어지면 한 블록으로 병합
+        _merge_consecutive_same_place_blocks(draft.days)
         # [T4 보장] heavy_walking_dates는 각 날짜의 walking_level == '많음'과 100% 일치하도록 코드 동기화
         draft.heavy_walking_dates = [d.date for d in draft.days if d.walking_level == "많음"]
         internal_violations = _validate_trip_plan(draft, trip)
