@@ -251,6 +251,8 @@ def estimate_walking_level(title: str, location: str = "") -> str:
         "등산", "트레킹", "하이킹", "산책로",
         "테마파크", "놀이공원", "유니버설 스튜디오",
         "디즈니랜드", "도보 투어",
+        "usj", "오사카성", "후시미 이나리",
+        "아라시야마",
     )
 
     low_keywords = (
@@ -261,6 +263,7 @@ def estimate_walking_level(title: str, location: str = "") -> str:
     medium_keywords = (
         "쇼핑", "시장", "관광", "박물관",
         "미술관", "거리", "탐방",
+        "기요미즈데라",
     )
 
     if any(keyword in text for keyword in high_keywords):
