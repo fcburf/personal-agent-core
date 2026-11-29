@@ -51,6 +51,11 @@ def test_collector_picks_scene_from_request_type():
         os.environ["CONTEXT_SOURCE"] = old
 
 
+def test_consult_time_fixed_so_evening_is_not_late_night():
+    assert ctx("day2_evening")["now"] == "20:30" and ctx("day2_morning")["now"] == "08:00"
+    assert cr.impulse_signals(ctx("day2_evening")) == []          # 23시 이후에 녹화해도 심야(PA2)로 보지 않음
+
+
 def test_demo_has_same_keys_as_format_example():
     assert set(g.build_dummy_context()) <= set(ctx("day2_evening"))
 

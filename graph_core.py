@@ -269,6 +269,8 @@ def build_demo_context(scene: str = "day2_morning", trip_start=None) -> dict:
     ctx["spending"] = dict(ctx["spending"], trip_spent=121600,          # 여행 예산 통화(KRW) 기준 사용액
                            records=[{"item_name": "타코야키", "category": "식품", "price": 800, "currency": "JPY",
                                      "purchase_date": d(0), "data_source": "manual"}])
+    # 상담 시각 고정 (구매 에이전트·Critic PA2 심야 판단이 실제 시계 대신 이 값을 읽음 → 몇 시에 녹화해도 결과 동일)
+    ctx["now"] = {"before_trip": "21:00", "day2_morning": "08:00", "day2_evening": "20:30"}[scene]
     ctx["demo_scene"] = scene
     return ctx
 
