@@ -270,6 +270,36 @@ def test_warn_message_starts_with_warning_and_trip_lists_days():
     assert msg.startswith("⚠️") and "3일 일정" in msg and "2026-12-02" in msg
 
 
+def test_agent_instructions_stay_out_of_user_message():
+    """11/29 리드 피드백: PB3 같은 에이전트용 지시문은 사용자 문구에 없고 '자세히 보기'(details)에만"""
+    s = purchase_state(advise(choice={**CHOICE, "daily_usage": 2}))
+    s["critic_verdict"] = "pass"
+    s["critic_result"] = {"details": [
+        {"rule": "PB3_기준_근거없음", "severity": "medium", "message": "[PB3] 구매 기준(criteria)에 데이터 출처를 명시하여 수정하세요"},
+        {"rule": "PA5_최소포장_남는양", "severity": "low", "message": "[PA5] 가장 작은 포장(18매) 1개라 필요량 4매보다 14매가 남습니다."}]}
+    msg = cn.build_message(s, False)
+    assert "criteria" not in msg and "수정하세요" not in msg
+    assert msg.count("남") and "참고:" not in msg          # 남는 양은 이유 줄에만 한 번
+
+
+def test_warn_uses_plain_words_not_raw_feedback():
+    s = purchase_state()
+    s["critic_verdict"] = "warn"
+    s["critic_result"] = {"details": [{"rule": "PB4_남은일정과_반대", "severity": "high",
+                                       "message": "[PB4] quantity_detail.heavy_walking_dates를 trip_schedule과 맞추세요"}]}
+    msg = cn.build_message(s, False)
+    assert msg.startswith("⚠️") and "남은 일정과 맞지 않을 수 있어요" in msg and "heavy_walking_dates" not in msg
+
+
+def test_user_notes_show_only_user_facing_items():
+    s = {"request_type": "trip_planning", "critic_verdict": "pass", "draft_proposal": trip_plan(),
+         "context_data": TRIP_CTX, "critic_result": {"details": [
+             {"rule": "T2_가고싶은곳_누락", "severity": "medium", "message": "[T2] unresolvable_warnings에 이유 없음"},
+             {"rule": "B3_이유_누락", "severity": "medium", "message": "[B3] 이유를 적으세요"}]}}
+    msg = cn.build_message(s, False)
+    assert "넣지 못한 곳이 있어요" in msg and "unresolvable_warnings" not in msg and "이유를 적으세요" not in msg
+
+
 # ---------- 그래프에서 실제 Critic 사용 ----------
 def test_graph_with_real_critic_reaches_approval():
     from helpers import load_graph, run

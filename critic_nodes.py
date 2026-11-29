@@ -186,9 +186,80 @@ def _clean(msg: str) -> str:
 
 
 def _issues(state, min_sev="low", max_sev="critical") -> List[str]:
+    """Critic이 담당 에이전트에게 준 원문(지시문 포함) — 화면 '자세히 보기'용. 사용자 문구에는 쓰지 않는다."""
     lo, hi = cr.SEVERITY_RANK[min_sev], cr.SEVERITY_RANK[max_sev]
     details = (state.get("critic_result") or {}).get("details") or []
     return [_clean(v["message"]) for v in details if lo <= cr.SEVERITY_RANK.get(v["severity"], 0) <= hi]
+
+
+# ---------------------------------------------------------------------
+# 사용자에게 보여 줄 문장 (11/29 리드 피드백: Critic이 에이전트에게 주는 지시문은 사용자 문구에 넣지 않음)
+#   - warn / keep_original: 걸린 조건을 아래 쉬운 문장으로 바꿔서 안내
+#   - pass의 참고(medium·low): USER_NOTES에 있는 조건만 안내, 나머지(B3·PB3·PC3·PD1·D5·PA1_NOTE 등)는 '자세히 보기'에만
+# ---------------------------------------------------------------------
+USER_LABELS = {
+    "T1": "여행 날짜와 일정 날짜가 맞지 않아요", "T3": "입력하지 않은 장소가 들어 있어요",
+    "T4": "많이 걷는 날 표시가 일정과 달라요",
+    "A1": "오늘 마감인 일이 일정에서 빠져요", "A2": "마감 시간을 넘겨서 끝나는 일이 있어요",
+    "A3-1": "고정 일정의 시간이 바뀌어요", "A3-2": "옮길 수 없는 일정의 이동을 제안했어요",
+    "A4": "시간이 겹치는 일정이 있어요", "A5": "미룰 수 없는 일을 미뤘어요", "A6": "급한 일의 분량을 줄였어요",
+    "B1": "일부 내용의 근거를 데이터에서 확인하지 못했어요", "B2": "일부 이유가 데이터와 맞지 않아요",
+    "C1": "쉬겠다고 하지 않으셨는데 미룬 일이 있어요", "C2": "관련 없는 기록을 근거로 썼어요",
+    "D6": "전에 거절하신 제안과 비슷해요",
+    "PA1": "추천 금액이 남은 예산을 넘어요", "PA2": "지금은 충동구매 신호가 있어요",
+    "PA3": "전에 후회하셨던 점과 맞지 않을 수 있어요", "PA4": "비슷한 물건을 최근에 사셨을 수 있어요",
+    "PA5": "추천 수량이 남은 일정에 비해 맞지 않을 수 있어요", "PB1": "상품 정보 일부를 확인하지 못했어요",
+    "PB2": "추천 이유가 구매 기록과 맞지 않아요", "PB4": "추천 이유가 남은 일정과 맞지 않을 수 있어요",
+    "PC1": "관련 없는 구매 기록을 근거로 썼어요", "PC2": "근거 없는 취향 정보가 들어갔어요",
+    "PD2": "전에 거절하신 추천과 비슷해요",
+    "RA1": "답을 확인 없이 해석하려 했어요", "RA2": "한 번의 답으로 습관을 판단하려 했어요",
+    "RA3": "완료율 계산이 기록과 맞지 않아요", "RB1": "구매 기록에 없는 물건을 물어봤어요",
+    "RB2": "답을 유도하는 질문이 있었어요", "RD1": "나중에 답하기로 한 질문을 다시 물어봤어요",
+}
+USER_NOTES = {   # pass일 때도 사용자에게 알려 줄 참고 (조건 ID → 문장)
+    "T2": "가고 싶다고 하신 곳 중 일정에 넣지 못한 곳이 있어요.",
+    "T5": "비 예보가 있는 날에 야외 일정이 있어요. 우산을 챙기거나 실내 일정으로 바꿀 수 있어요.",
+    "T6": "많이 걷는 날이 이어지는데 쉬는 시간이 없어요.",
+    "D1": "중간에 쉬는 시간이 없어요. 필요하면 말씀해 주세요.",
+    "D3": "장소 사이 이동 시간이 빠듯한 구간이 있어요.",
+    "D4": "평소 활동 시간 밖에 잡힌 일정이 있어요.",
+    "PA5_최소포장_남는양": None,     # 수량 근거(quantity_basis)에 이미 남는 양이 있으면 생략 — 아래 _user_notes
+    "PA5_도보량_확인불가": "남은 일정의 도보량을 알 수 없어서 수량은 직접 한 번 확인해 주세요.",
+}
+
+
+def _rule_key(rule_name: str) -> str:
+    return str(rule_name).split("_")[0]
+
+
+def _user_problems(state, min_sev: str) -> List[str]:
+    """warn·keep_original용: 걸린 조건을 사용자 문장으로 (같은 문장은 한 번만)"""
+    lo = cr.SEVERITY_RANK[min_sev]
+    out = []
+    for v in (state.get("critic_result") or {}).get("details") or []:
+        if cr.SEVERITY_RANK.get(v["severity"], 0) >= lo:
+            label = USER_LABELS.get(_rule_key(v["rule"]), "검토에서 확인하지 못한 부분이 있어요")
+            if label not in out:
+                out.append(label)
+    return out
+
+
+def _user_notes(state, body: str) -> List[str]:
+    """pass·warn의 참고 줄: USER_NOTES에 있는 조건만, 본문에 이미 있는 내용은 빼고"""
+    out = []
+    for v in (state.get("critic_result") or {}).get("details") or []:
+        if cr.SEVERITY_RANK.get(v["severity"], 0) > cr.SEVERITY_RANK["medium"]:
+            continue
+        rule = v["rule"]
+        if rule == "PA5_최소포장_남는양":
+            if "남는" in body or "남음" in body:   # 구매 에이전트 수량 근거에 이미 표시됨 → 중복 생략
+                continue
+            text = _clean(v["message"])
+        else:
+            text = USER_NOTES.get(rule) or USER_NOTES.get(_rule_key(rule))
+        if text and text not in out:
+            out.append(text)
+    return out
 
 
 def _trip_text(p: dict, ctx: dict) -> str:
@@ -292,7 +363,7 @@ def build_message(state: Dict[str, Any], after_rejection: bool) -> str:
     if after_rejection:
         return AFTER_REJECTION.get(scenario, AFTER_REJECTION["morning_briefing"])
     if verdict == "keep_original":
-        reasons = _issues(state, "critical")
+        reasons = _user_problems(state, "critical")
         return KEEP_ORIGINAL.get(scenario, KEEP_ORIGINAL["morning_briefing"]) + (
             "\n이유: " + " / ".join(reasons[:2]) if reasons else "")
 
@@ -304,10 +375,11 @@ def build_message(state: Dict[str, Any], after_rejection: bool) -> str:
         print(f" -> [커뮤니케이터 경고] 문구 생성 실패({type(e).__name__}) → 기본 문구")
         body = "제안을 정리했어요. 자세한 내용은 아래를 확인해 주세요."
 
-    notes = _issues(state, "low", "medium")
+    notes = _user_notes(state, body)
     if notes:
         body += "\n" + "\n".join(f"참고: {n}" for n in notes)
     if verdict == "warn":
-        problems = _issues(state, "high")
-        return "⚠️ [확인 필요] 검토에서 해결되지 않은 문제가 있어요: " + " / ".join(problems[:2]) + "\n\n" + body
+        problems = _user_problems(state, "high")
+        return ("⚠️ [확인 필요] 검토에서 해결되지 않은 부분이 있어요: " + " / ".join(problems[:2])
+                + ". 그대로 진행할지 확인해 주세요.\n\n" + body)
     return body
