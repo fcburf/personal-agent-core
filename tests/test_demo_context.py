@@ -56,6 +56,38 @@ def test_consult_time_fixed_so_evening_is_not_late_night():
     assert cr.impulse_signals(ctx("day2_evening")) == []          # 23시 이후에 녹화해도 심야(PA2)로 보지 않음
 
 
+def test_transport_mode_on_every_event():
+    c = ctx("day2_evening")
+    events = c["calendar_events"] + [e for d in c["trip_schedule"] for e in d["events"]]
+    assert all(e["transport_mode"] in ("도보", "대중교통", "택시", "기타") for e in events)
+    assert {e["id"]: e["transport_mode"] for e in c["calendar_events"]}["evt_d2_1"] == "대중교통"
+
+
+def test_steps_add_up_and_follow_today_schedule():
+    for scene in ("day2_morning", "day2_evening"):
+        b = ctx(scene)["biometrics"]
+        assert sum(r["steps"] for r in b["hourly_steps"]) == b["steps_today"] == b["recent"][-1]["steps"]
+        assert all(0 <= r["hour"] <= 23 for r in b["hourly_steps"])
+        assert all(r["distance_km"] > 0 for r in b["recent"])
+    evening = ctx("day2_evening")["biometrics"]["hourly_steps"]
+    assert min(r["hour"] for r in evening) == 8 and max(r["hour"] for r in evening) == 19   # USJ 08:30~20:00
+    assert "hourly_steps" not in ctx("before_trip")["biometrics"]
+
+
+def test_meals_today_only_today():
+    assert ctx("before_trip")["meals_today"] == []
+    assert len(ctx("day2_morning")["meals_today"]) == 1
+    meals = ctx("day2_evening")["meals_today"]
+    assert [m["food"] for m in meals][-1] == "라멘" and all(m["time"] <= "20:30" for m in meals)
+
+
+def test_retrospective_uses_evening_scene_with_today_spending():
+    assert g.DEMO_SCENE_BY_REQUEST["retrospective"] == "day2_evening"
+    c = ctx("day2_evening")
+    today_records = [r for r in c["spending"]["records"] if r["purchase_date"] == c["today"]]
+    assert len(today_records) == 3 and all(r["category"] == "식품" for r in today_records)
+
+
 def test_demo_has_same_keys_as_format_example():
     assert set(g.build_dummy_context()) <= set(ctx("day2_evening"))
 

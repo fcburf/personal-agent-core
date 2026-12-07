@@ -200,12 +200,17 @@ def build_dummy_context(today=None) -> dict:
 #   구매·지출·상품은 기존 예시 데이터 (예정 님 데이터는 튜토리얼 후 연결)
 # ------------------------------------------------------------------
 DEMO_SCENE_BY_REQUEST = {"trip_planning": "before_trip", "morning_briefing": "day2_morning",
-                         "purchase_consultation": "day2_evening"}
+                         "purchase_consultation": "day2_evening", "retrospective": "day2_evening"}
+# 새 데이터 칸 (12/7 원형 님과 확정):
+#   일정마다 transport_mode = 도보 / 대중교통 / 택시 / 기타 (walking_level 옆)
+#   context_data.meals_today = [{time, food, place}] — 오늘 먹은 것만
+#   biometrics.recent[].steps·distance_km = 그날 전체 걸음 수·이동 거리, biometrics.hourly_steps = 오늘 [{hour, steps}]
 
 
-def _ev(eid, title, start, end, walking, location="", adjustable=True):
+def _ev(eid, title, start, end, walking, location="", adjustable=True, transport="도보"):
     return {"id": eid, "title": title, "start_time": start, "end_time": end, "is_fixed": True,
-            "is_adjustable": adjustable, "has_attendees": False, "location": location, "walking_level": walking}
+            "is_adjustable": adjustable, "has_attendees": False, "location": location, "walking_level": walking,
+            "transport_mode": transport}
 
 
 def build_demo_context(scene: str = "day2_morning", trip_start=None) -> dict:
@@ -228,47 +233,66 @@ def build_demo_context(scene: str = "day2_morning", trip_start=None) -> dict:
             "activities": ["교토 관광", "테마파크 놀이기구", "기념품 쇼핑"],
         },
     }
-    day1 = [_ev("evt_d1_1", "오사카 숙소 → 교토 이동", "09:00", "10:30", "적음"),
+    day1 = [_ev("evt_d1_1", "오사카 숙소 → 교토 이동", "09:00", "10:30", "적음", transport="대중교통"),
             _ev("evt_d1_2", "후시미 이나리 신사 관광", "10:30", "12:00", "많음", "후시미 이나리 신사"),
             _ev("evt_d1_3", "점심 및 휴식", "12:00", "13:00", "적음"),
             _ev("evt_d1_4", "기요미즈데라 및 주변 관광", "13:00", "15:00", "많음", "기요미즈데라"),
             _ev("evt_d1_5", "말차 디저트 카페·휴식", "15:00", "16:30", "적음"),
-            _ev("evt_d1_6", "오사카 숙소 이동", "16:30", "18:00", "적음"),
+            _ev("evt_d1_6", "오사카 숙소 이동", "16:30", "18:00", "적음", transport="대중교통"),
             _ev("evt_d1_7", "저녁 식사 및 휴식", "18:00", "20:00", "적음")]
-    day2 = [_ev("evt_d2_1", "난바 숙소 → USJ 이동", "08:30", "09:30", "보통"),
+    day2 = [_ev("evt_d2_1", "난바 숙소 → USJ 이동", "08:30", "09:30", "보통", transport="대중교통"),
             _ev("evt_d2_2", "해리포터 구역 관람·어트랙션", "09:30", "12:30", "많음", "유니버설 스튜디오 재팬", False),
             _ev("evt_d2_3", "점심 및 휴식", "12:30", "13:30", "적음", "유니버설 스튜디오 재팬"),
             _ev("evt_d2_4", "슈퍼 닌텐도 월드·어트랙션", "13:30", "17:30", "많음", "유니버설 스튜디오 재팬", False),
             _ev("evt_d2_5", "남은 테마파크 구역 관람", "17:30", "19:00", "많음", "유니버설 스튜디오 재팬"),
-            _ev("evt_d2_6", "숙소 복귀 및 휴식", "19:00", "20:00", "보통")]
+            _ev("evt_d2_6", "숙소 복귀 및 휴식", "19:00", "20:00", "보통", transport="대중교통")]
     day3 = [_ev("evt_d3_1", "아침 식사 및 체크아웃 준비", "09:00", "10:00", "적음"),
             _ev("evt_d3_2", "도톤보리 관광·기념품 쇼핑", "10:00", "12:00", "많음", "도톤보리"),
             _ev("evt_d3_3", "점심 및 휴식", "12:00", "13:00", "적음"),
             _ev("evt_d3_4", "신사이바시 쇼핑 거리", "13:00", "15:00", "많음", "신사이바시"),
             _ev("evt_d3_5", "카페 휴식 및 짐 정리", "15:00", "16:00", "적음"),
-            _ev("evt_d3_6", "공항 이동·귀국 준비", "16:00", "18:00", "보통")]
-    short = lambda evs: [{k: e[k] for k in ("id", "title", "start_time", "end_time", "walking_level")} for e in evs]
+            _ev("evt_d3_6", "공항 이동·귀국 준비", "16:00", "18:00", "보통", transport="대중교통")]
+    short = lambda evs: [{k: e[k] for k in ("id", "title", "start_time", "end_time", "walking_level", "transport_mode")} for e in evs]
 
     if scene == "before_trip":                      # 여행 일정은 장면 ①에서 만드는 중
         ctx["calendar_events"], ctx["trip_schedule"] = [], []
-        recent = [(d(-3), 7.0, 2), (d(-2), 6.8, 2), (d(-1), 7.33, 2)]
-        steps = 6000
+        recent = [(d(-3), 7.0, 2, 7200), (d(-2), 6.8, 2, 6500), (d(-1), 7.33, 2, 6000)]
+        steps, hourly, meals = 6000, None, []
     else:
         ctx["calendar_events"] = day2               # 오늘(2일 차) 일정만
         ctx["trip_schedule"] = [{"date": d(0), "events": short(day1)}, {"date": d(1), "events": short(day2)},
                                 {"date": d(2), "events": short(day3)}]
-        recent = [(d(-1), 7.33, 2), (d(0), 5.5, 4), (d(1), 5.17, 5)]   # 여행 전날 / 1일 차 / 2일 차
         steps = 1500 if scene == "day2_morning" else 24000
+        recent = [(d(-1), 7.33, 2, 6800), (d(0), 5.5, 4, 21500), (d(1), 5.17, 5, steps)]   # 여행 전날 / 1일 차 / 2일 차
+        if scene == "day2_morning":                 # 08:00 기준 (합계 = steps_today)
+            hourly = [(6, 300), (7, 1200)]
+            meals = [{"time": "07:30", "food": "편의점 샌드위치·커피", "place": "숙소 근처 편의점"}]
+        else:                                       # USJ 종일 (2일 차 일정 시간대와 맞춤, 합계 24,000보)
+            hourly = [(8, 900), (9, 1800), (10, 2600), (11, 2700), (12, 1500), (13, 1400), (14, 2600),
+                      (15, 2700), (16, 2600), (17, 2400), (18, 2200), (19, 600)]
+            meals = [{"time": "07:30", "food": "편의점 샌드위치·커피", "place": "숙소 근처 편의점"},
+                     {"time": "12:40", "food": "버거 세트", "place": "유니버설 스튜디오 재팬"},
+                     {"time": "19:30", "food": "라멘", "place": "난바"}]
     ctx["biometrics"] = {"recent": [{"date": dt, "sleep_type": "manual", "sleep_score": None,
-                                     "sleep_hours": h, "fatigue_level": f} for dt, h, f in recent],
+                                     "sleep_hours": h, "fatigue_level": f,
+                                     "steps": st, "distance_km": round(st * 0.00072, 1)}   # 보폭 약 72cm
+                                    for dt, h, f, st in recent],
                          "steps_today": steps}
+    if hourly:
+        ctx["biometrics"]["hourly_steps"] = [{"hour": h, "steps": n} for h, n in hourly]
+    ctx["meals_today"] = meals
     ctx["weather"] = [{"date": d(0), "condition": "맑음", "temp_min_c": 10, "temp_max_c": 17},
                       {"date": d(1), "condition": "흐림", "temp_min_c": 9, "temp_max_c": 15},
                       {"date": d(2), "condition": "맑음", "temp_min_c": 10, "temp_max_c": 16}]
     ctx["tasks"] = []
     ctx["spending"] = dict(ctx["spending"], trip_spent=121600,          # 여행 예산 통화(KRW) 기준 사용액
                            records=[{"item_name": "타코야키", "category": "식품", "price": 800, "currency": "JPY",
-                                     "purchase_date": d(0), "data_source": "manual"}])
+                                     "purchase_date": d(0), "data_source": "manual"}]
+                           + [{"item_name": n, "category": "식품", "price": pr, "currency": "JPY",
+                               "purchase_date": d(1), "data_source": "manual"}
+                              for n, pr in ([("편의점 샌드위치·커피", 650)] if scene == "day2_morning" else
+                                            [("편의점 샌드위치·커피", 650), ("USJ 버거 세트", 2400), ("난바 라멘", 1100)]
+                                            if scene == "day2_evening" else [])])
     # 상담 시각 고정 (구매 에이전트·Critic PA2 심야 판단이 실제 시계 대신 이 값을 읽음 → 몇 시에 녹화해도 결과 동일)
     ctx["now"] = {"before_trip": "21:00", "day2_morning": "08:00", "day2_evening": "20:30"}[scene]
     ctx["demo_scene"] = scene
@@ -303,7 +327,7 @@ def context_collector_node(state: AgentState):
         scene = DEMO_SCENE_BY_REQUEST.get(state.get("request_type"), "day2_morning")
         context = build_demo_context(scene)
         context["data_sources"] = {k: "demo" for k in
-                                   ("trip", "calendar_events", "trip_schedule", "biometrics", "weather", "tasks")}
+                                   ("trip", "calendar_events", "trip_schedule", "biometrics", "weather", "tasks", "meals_today")}
         context["source_errors"] = []
         print(f" -> [시연 데이터] 장면={scene}, 오늘={context['today']}")
         return {"context_data": context}
