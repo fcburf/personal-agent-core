@@ -75,6 +75,84 @@ def test_critic_round_for_details_view():
     assert r["round"] == 2 and r["verdict_label"] == "통과" and r["details"][0]["조건"] == "PA5_최소포장_남는양"
 
 
+# ---------- 판단 근거 그래프 (12/1 튜토리얼 피드백) ----------
+DEMO_EV_CTX = {
+    "today": "2026-12-07",
+    "biometrics": {"recent": [{"date": "2026-12-05", "sleep_hours": 7.3, "fatigue_level": 2},
+                              {"date": "2026-12-06", "sleep_hours": 5.5, "fatigue_level": 4},
+                              {"date": "2026-12-07", "sleep_hours": 5.2, "fatigue_level": 5}],
+                   "steps_today": 24000},
+    "weather": [{"date": "2026-12-07", "condition": "흐림", "temp_min_c": 9, "temp_max_c": 15}],
+    "calendar_events": [{"id": "a", "start_time": "09:30", "end_time": "12:30", "walking_level": "많음"},
+                        {"id": "b", "start_time": "12:30", "end_time": "13:30", "walking_level": "적음"}],
+    "trip_schedule": [
+        {"date": "2026-12-06", "events": [{"start_time": "10:00", "end_time": "12:00", "walking_level": "많음"}]},
+        {"date": "2026-12-07", "events": [{"start_time": "09:30", "end_time": "12:30", "walking_level": "많음"}]},
+        {"date": "2026-12-08", "events": [{"start_time": "10:00", "end_time": "12:00", "walking_level": "많음"},
+                                          {"start_time": "12:00", "end_time": "13:00", "walking_level": "적음"}]}],
+}
+
+
+def test_estimate_steps_from_walking_level_and_hours():
+    assert ui.estimate_steps([{"start_time": "10:00", "end_time": "12:00", "walking_level": "많음"},
+                              {"start_time": "12:00", "end_time": "13:00", "walking_level": "적음"}]) == 6500
+
+
+def test_sleep_rows_mark_short_sleep_under_6_hours():
+    rows = ui.sleep_rows(DEMO_EV_CTX["biometrics"])
+    assert [r["상태"] for r in rows] == ["충분", "수면 부족", "수면 부족"] and rows[0]["날짜"] == "12-05"
+
+
+def test_purchase_evidence_compares_today_actual_and_tomorrow_estimate():
+    ev = ui.evidence({"request_type": "purchase_consultation", "context_data": DEMO_EV_CTX})
+    days = next(c for c in ev["charts"] if c["type"] == "days")["rows"]
+    assert days[0] == {"날짜": "오늘 12-07", "걸음 수": 24000, "구분": "오늘 실제", "도보 많음": "예", "날씨": "흐림"}
+    assert days[1]["걸음 수"] == 6500 and days[1]["구분"] == "일정 기반 예상" and len(days) == 2   # 지난 날 제외
+    labels = [m[0] for m in ev["metrics"]]
+    assert labels == ["오늘 날씨", "오늘 걸음 수", "내일 예상 걸음 수"]
+
+
+def test_hourly_steps_use_real_data_when_present():
+    est = ui.hourly_steps_rows(DEMO_EV_CTX)
+    assert est[0] == {"시각": "09시", "걸음 수": 3000, "구분": "일정 기반 예상"} and len(est) == 5
+    real = ui.hourly_steps_rows({"biometrics": {"hourly_steps": [{"hour": 9, "steps": 1234}]}})
+    assert real == [{"시각": "09시", "걸음 수": 1234, "구분": "실제"}]
+
+
+def test_morning_evidence_has_sleep_and_energy_without_changing_state():
+    values = {"request_type": "morning_briefing", "context_data": DEMO_EV_CTX,
+              "condition_score": {"morning": 80, "afternoon": 40, "evening": 30}}
+    ev = ui.evidence(values)
+    assert [c["type"] for c in ev["charts"]] == ["sleep", "energy"]
+    assert ev["metrics"][1][0] == "어젯밤 수면" and ev["metrics"][2] == ("피로도", "5 / 5", None)
+    days = [{"date": "2026-12-06", "walking_level": "많음", "schedule_blocks": [{"start_time": "10:00", "end_time": "11:00"}]}]
+    rows = ui.trip_walk_rows(days, [])
+    assert rows[0]["예상 걸음 수"] == 3000 and "walking_level" not in days[0]["schedule_blocks"][0]
+
+
+# ---------- 꾸미기 시안: 얼굴 캐릭터·날씨 아이콘 (12/5) ----------
+def test_mood_follows_sleep_and_fatigue():
+    bio = lambda h, f: {"recent": [{"date": "2026-12-07", "sleep_hours": h, "fatigue_level": f}]}
+    assert ui.mood_of(bio(7.5, 2)) == "good" and ui.mood_of(bio(6.5, 3)) == "okay"
+    assert ui.mood_of(bio(5.2, 2)) == "tired" and ui.mood_of(bio(8.0, 4)) == "tired" and ui.mood_of({}) is None
+
+
+def test_weather_kind_and_svgs_render():
+    kinds = [ui.weather_kind(c) for c in ["맑음", "구름 조금", "흐림", "비", "소나기", "천둥번개", "눈", "알 수 없음"]]
+    assert kinds == ["sun", "partly", "cloud", "rain", "rain", "thunder", "snow", "partly"]
+    for m in ("good", "okay", "tired"):
+        assert ui.face_svg(m).startswith("<svg") and ui.MOOD_TEXT[m][0] in ui.face_svg(m)
+    assert "<svg" in ui.weather_svg("눈") and "E8685A" in ui.weather_svg("눈")     # 눈사람 목도리
+
+
+def test_condition_card_for_purchase_shows_steps_and_weather():
+    card = ui.condition_card({"request_type": "purchase_consultation", "context_data": DEMO_EV_CTX})
+    assert card["mood"] == "tired" and card["weather"]["condition"] == "흐림"
+    assert any("24,000보" in ln and "6,500보" in ln for ln in card["lines"])
+    out = ui.result_tables({"request_type": "purchase_consultation", "context_data": DEMO_EV_CTX, "draft_proposal": {}})
+    assert out["card"]["title"] == "많이 피곤해 보여요" and out["weather_strip"] == []
+
+
 # ---------- streamlit_app (AppTest + 가짜 그래프) ----------
 class _FakeSmall:
     """supervisor의 llm_small 대신: prompt | structured_router 체인에 들어갈 수 있게 Runnable을 돌려줌"""
@@ -101,7 +179,7 @@ def _apptest():
         from streamlit.testing.v1 import AppTest
     except ImportError:
         return None
-    return AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=30)
+    return AppTest.from_file(str(ROOT / "streamlit_app.py"), default_timeout=180)   # 첫 실행은 그래프 도구(Altair) 불러오느라 느릴 수 있음 (WSL D 드라이브 등)
 
 
 def test_app_send_message_shows_steps_and_approval_then_reject_with_tags():

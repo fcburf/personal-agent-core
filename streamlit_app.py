@@ -65,7 +65,7 @@ def sidebar():
             places = st.text_area("가고 싶은 곳 (쉼표로 구분)", "후시미 이나리 신사, 유니버설 스튜디오 재팬, 도톤보리")
             foods = st.text_input("먹고 싶은 것", "타코야키, 오코노미야키")
             acts = st.text_input("하고 싶은 것", "기념품 쇼핑")
-            if st.form_submit_button("여행 정보 저장", use_container_width=True):
+            if st.form_submit_button("여행 정보 저장", width="stretch"):
                 try:
                     from db_init import init_db
                     from trip_service import create_trip, save_trip
@@ -94,7 +94,7 @@ def sidebar():
                         help="시연 데이터: 장면(① 여행 전 / ② 2일 차 아침 / ③ 2일 차 저녁)마다 기준 날짜가 자동으로 바뀝니다. "
                              "시연·예시 데이터에서는 사이드바에 입력한 여행 정보가 쓰이지 않습니다.")
         os.environ["CONTEXT_SOURCE"] = sources[pick]
-        if st.button("새 대화 시작", use_container_width=True):
+        if st.button("새 대화 시작", width="stretch"):
             st.session_state.thread_id = f"ui-{uuid.uuid4().hex[:8]}"
             st.session_state.chat = []
             st.rerun()
@@ -152,12 +152,105 @@ def decide(decision: dict, label: str):
 # ---------------------------------------------------------------------
 # 화면 그리기
 # ---------------------------------------------------------------------
+COLORS = {"충분": "#5B8DEF", "수면 부족": "#E8684A", "오늘 실제": "#E8684A", "일정 기반 예상": "#9DB4E0",
+          "실제": "#E8684A"}
+
+
+def _bar(rows, x, y, color=None, rule=None, height=200):
+    import altair as alt
+    import pandas as pd
+    base = alt.Chart(pd.DataFrame(rows))
+    enc = {"x": alt.X(f"{x}:N", sort=None, title=None, axis=alt.Axis(labelAngle=0)),
+           "y": alt.Y(f"{y}:Q", title=y), "tooltip": list(rows[0].keys())}
+    if color:
+        keys = sorted({r[color] for r in rows})
+        enc["color"] = alt.Color(f"{color}:N", title=None, legend=alt.Legend(orient="top"),
+                                 scale=alt.Scale(domain=keys, range=[COLORS.get(k, "#9DB4E0") for k in keys]))
+    chart = base.mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3).encode(**enc).properties(height=height)
+    if rule is not None:
+        line = alt.Chart(pd.DataFrame([{"v": rule}])).mark_rule(strokeDash=[4, 4], color="#888").encode(y="v:Q")
+        chart = chart + line
+    return chart
+
+
+def render_card(card: dict):
+    """컨디션 카드: 얼굴 캐릭터 + 요약 + 근거(아이콘) + 오늘 날씨 아이콘 (12/5 꾸미기 시안)"""
+    if not card:
+        return
+    face = ui.face_svg(card["mood"]) if card.get("mood") else ""
+    bg = ui.MOOD_BG.get(card.get("mood"), "#F5F6F8")
+    lines = "".join(f"<div style='margin-top:4px'>{ln}</div>" for ln in card.get("lines") or [])
+    w = card.get("weather")
+    weather = ""
+    if w:
+        weather = (f"<div style='text-align:center;min-width:84px'>{ui.weather_svg(w.get('condition'))}"
+                   f"<div style='font-size:13px;color:#555'>{w.get('condition')}<br>"
+                   f"{w.get('temp_min_c')}~{w.get('temp_max_c')}℃</div></div>")
+    st.markdown(
+        f"<div style='display:flex;flex-wrap:wrap;align-items:center;gap:16px;padding:14px 16px;"
+        f"border-radius:14px;background:{bg};margin:6px 0 10px;color:#2B2B2B'>"
+        f"<div>{face}</div>"
+        f"<div style='flex:1;min-width:200px;font-size:14px;line-height:1.45'>"
+        f"<div style='font-size:18px;font-weight:700'>{card['title']}</div>"
+        f"<div style='color:#555;margin-bottom:4px'>{card.get('subtitle', '')}</div>{lines}</div>"
+        f"{weather}</div>", unsafe_allow_html=True)
+
+
+def render_weather_strip(rows: list):
+    """여행 일정: 날짜별 날씨 아이콘 + 예상 걸음 수"""
+    if not rows:
+        return
+    cells = "".join(
+        f"<div style='flex:1;min-width:96px;text-align:center;padding:8px;border-radius:12px;background:#F4F7FB'>"
+        f"{ui.weather_svg(r['날씨'], 48)}<div style='font-weight:600;font-size:14px'>{r['날짜']}</div>"
+        f"<div style='font-size:12px;color:#555'>{r['날씨']} · 👣 {r['예상 걸음 수']:,}보</div></div>" for r in rows)
+    st.markdown(f"<div style='display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 10px;color:#2B2B2B'>{cells}</div>",
+                unsafe_allow_html=True)
+
+
+def render_evidence(ev: dict, show_metrics: bool = True):
+    """답변 바로 아래 '판단 근거' — 자세히 보기를 열지 않아도 컨디션·날씨·도보량 근거가 보이게 (12/1 피드백)"""
+    if not ev or not (ev.get("metrics") or ev.get("charts")):
+        return
+    st.markdown("**📊 판단 근거**")
+    if show_metrics and ev.get("metrics"):
+        cols = st.columns(len(ev["metrics"]))
+        for col, (label, value, delta) in zip(cols, ev["metrics"]):
+            col.metric(label, value, delta, delta_color="off" if delta else "normal")
+    charts = ev.get("charts") or []
+    cols = st.columns(2) if len(charts) == 2 else [st.container() for _ in charts]
+    for col, c in zip(cols, charts):
+        with col:
+            st.caption(c["title"])
+            rows = c["rows"]
+            if c["type"] == "sleep":
+                st.altair_chart(_bar(rows, "날짜", "수면(시간)", "상태", rule=6), width="stretch")
+            elif c["type"] == "energy":
+                st.altair_chart(_bar(rows, "시간대", "컨디션 점수"), width="stretch")
+            elif c["type"] == "days":
+                st.altair_chart(_bar(rows, "날짜", "걸음 수", "구분"), width="stretch")
+            elif c["type"] == "hourly":
+                st.altair_chart(_bar(rows, "시각", "걸음 수", "구분", height=180), width="stretch")
+            elif c["type"] == "trip":
+                st.altair_chart(_bar(rows, "날짜", "예상 걸음 수", "도보"), width="stretch")
+    notes = []
+    if any(c["type"] == "sleep" for c in charts):
+        notes.append("점선은 수면 부족 기준(6시간)이에요.")
+    if any(r.get("구분") == "일정 기반 예상" for c in charts for r in c["rows"]) or any(c["type"] == "trip" for c in charts):
+        notes.append("예상 걸음 수는 일정의 도보량(많음·보통·적음)과 시간으로 계산한 값이에요.")
+    if notes:
+        st.caption(" ".join(notes))
+
+
 def render_extras(ex: dict):
     if ex.get("briefing_note"):
         st.info(ex["briefing_note"], icon="🌤️")
+    render_card(ex.get("card"))
+    render_weather_strip(ex.get("weather_strip"))
+    render_evidence(ex.get("evidence"), show_metrics=not ex.get("card"))
     if ex.get("table"):
         st.markdown(f"**{ex.get('table_title') or '결과'}**")
-        st.dataframe(ex["table"], hide_index=True, use_container_width=True)
+        st.dataframe(ex["table"], hide_index=True, width="stretch")
     if ex.get("steps") or ex.get("rounds"):
         with st.expander("자세히 보기 — 에이전트 진행 과정과 검토 결과"):
             if ex.get("steps"):
@@ -167,7 +260,7 @@ def render_extras(ex: dict):
                 st.markdown(f"**검토 {r['round']}회차 — {r['verdict_label']}** · 심각도 {r['severity']} · "
                             f"누적 반려 {r['rework_count']}회 · Gemini 검사: {r['llm_check']}")
                 if r["details"]:
-                    st.dataframe(r["details"], hide_index=True, use_container_width=True)
+                    st.dataframe(r["details"], hide_index=True, width="stretch")
                 else:
                     st.caption("걸린 조건 없음")
             sources = ex.get("data_sources") or {}
@@ -183,7 +276,7 @@ def approval_panel():
     req = snap.values.get("request_type")
     st.markdown("---")
     st.markdown("**이 제안을 어떻게 할까요?**")
-    if st.button("✅ 승인", use_container_width=True, type="primary"):
+    if st.button("✅ 승인", width="stretch", type="primary"):
         decide({"status": "approved", "feedback": ""}, "승인")
     with st.expander("✏️ 수정 요청"):
         fb = st.text_input("무엇을 바꿀까요?", key="modify_text", placeholder="예: 저녁 일정은 7시 이후로 해줘")
@@ -217,7 +310,7 @@ def main():
     cols = st.columns(len(DEMO_MESSAGES))
     clicked = None
     for col, (label, text) in zip(cols, DEMO_MESSAGES):
-        if col.button(label, use_container_width=True, help=text):
+        if col.button(label, width="stretch", help=text):
             clicked = text
     typed = st.chat_input("메시지를 입력하세요")
     if clicked or typed:

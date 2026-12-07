@@ -15,4 +15,4 @@ google-auth-httplib2>=0.2.0
 
 # 5. 시간대 데이터 (Windows에서 ZoneInfo("Asia/Seoul") 사용 시 필수)
 tzdata
-streamlit>=1.40  # 화면 (원형)
+streamlit>=1.50  # 화면 (원형) — width="stretch" 사용
