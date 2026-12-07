@@ -304,7 +304,9 @@ def _morning_text(p: dict, ctx: dict) -> str:
         lv = walk.get(str(b.get("id"))) or b.get("walking_level")
         lines.append(f"- {b.get('start_time')}–{b.get('end_time')} {b.get('title')}" + (f" · 도보 {lv}" if lv else "") + tag)
     for c in p.get("changed_items") or []:
-        lines.append(f"바뀐 점: {c.get('title')} {c.get('before')} → {c.get('after')} (이유: {c.get('reason')})")
+        move = f" {c.get('before')} → {c.get('after')}" if c.get("before") and c.get("after") else ""
+        why = f" (이유: {c.get('reason')})" if c.get("reason") else ""
+        lines.append(f"바뀐 점: {c.get('title') or c.get('id')}{move}{why}")   # 빈 값은 'None'으로 보이지 않게
     for t in p.get("postponed_tasks") or []:
         lines.append(f"미룬 일: {t.get('title')} → {t.get('new_scheduled_date')} (이유: {t.get('reason')})")
     for w in p.get("unresolvable_warnings") or []:
