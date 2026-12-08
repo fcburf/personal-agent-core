@@ -1,5 +1,6 @@
 
 from pathlib import Path
+import math
 from datetime import datetime, date, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -170,6 +171,25 @@ def move_event(event_id, new_start, new_end):
     ).execute()
 
 
+def _read_transport_properties(event: dict) -> dict:
+    """Read optional transport metadata without inventing missing values."""
+    props = event.get("extendedProperties", {}).get("private", {})
+    result = {}
+    mode = props.get("transport_mode")
+    if mode in ("도보", "대중교통", "택시", "기타"):
+        result["transport_mode"] = mode
+
+    raw_distance = props.get("transport_distance_km")
+    if raw_distance is not None:
+        try:
+            distance = float(raw_distance)
+            if math.isfinite(distance) and distance >= 0:
+                result["transport_distance_km"] = distance
+        except (ValueError, TypeError, OverflowError):
+            pass
+    return result
+
+
 def get_events_between(start, end):
     """지정된 시간 범위와 겹치는 Google Calendar 일정 조회"""
     service = get_calendar_service()
@@ -216,7 +236,7 @@ def get_events_between(start, end):
                     tzinfo=KST,
                 )
 
-            events.append({
+            item = {
                 "id": event["id"],
                 "title": event.get("summary", "제목 없음"),
                 "start": event_start,
@@ -231,7 +251,9 @@ def get_events_between(start, end):
                         event.get("location", ""),
     )
 ),
-            })
+            }
+            item.update(_read_transport_properties(event))
+            events.append(item)
 
         page_token = response.get("nextPageToken")
 
@@ -298,7 +320,7 @@ def get_today_calendar_events(today=None):
         if event_end <= event_start:
             continue
 
-        calendar_events.append({
+        item = {
             "id": event["id"],
             "title": event["title"],
             "start_time": event_start.strftime("%H:%M"),
@@ -308,7 +330,11 @@ def get_today_calendar_events(today=None):
             "has_attendees": False,
             "location": event.get("location", ""),
             "walking_level": event.get("walking_level", "unknown"),
-        })
+        }
+        for field in ("transport_mode", "transport_distance_km"):
+            if field in event:
+                item[field] = event[field]
+        calendar_events.append(item)
 
     return calendar_events
 
@@ -337,6 +363,8 @@ def add_trip_event(
     start: str,
     end: str,
     walking_level: str,
+    transport_mode: str | None = None,
+    transport_distance_km: float | None = None,
 ):
     """Google Calendar에 여행 ID와 도보량이 연결된 일정을 등록한다."""
     if not trip_id.strip():
@@ -344,6 +372,23 @@ def add_trip_event(
 
     if walking_level not in ("많음", "보통", "적음"):
         raise ValueError("도보량은 '많음', '보통', '적음' 중 하나여야 합니다.")
+
+    if transport_mode is not None:
+        if transport_mode not in ("도보", "대중교통", "택시", "기타"):
+            raise ValueError(
+                "이동 수단은 '도보', '대중교통', '택시', '기타' 중 하나여야 합니다."
+            )
+
+    if transport_distance_km is not None:
+        if (
+            isinstance(transport_distance_km, bool)
+            or not isinstance(transport_distance_km, (int, float))
+            or not math.isfinite(transport_distance_km)
+            or transport_distance_km < 0
+        ):
+            raise ValueError(
+                "예상 이동 거리는 0 이상의 유한한 숫자(km)여야 합니다."
+            )
 
     start_dt = parse_local_datetime(start)
     end_dt = parse_local_datetime(end)
@@ -370,6 +415,14 @@ def add_trip_event(
             }
         },
     }
+
+    private_props = event_body["extendedProperties"]["private"]
+
+    if transport_mode is not None:
+        private_props["transport_mode"] = transport_mode
+
+    if transport_distance_km is not None:
+        private_props["transport_distance_km"] = str(transport_distance_km)
 
     return service.events().insert(
         calendarId="primary",
@@ -435,11 +488,12 @@ def get_trip_events(trip: dict) -> list[dict]:
                     tzinfo=KST,
                 )
 
-            events.append({
+            item = {
                 "id": event["id"],
                 "title": event.get("summary", "제목 없음"),
                 "start": event_start,
                 "end": event_end,
+                "location": event.get("location", ""),
                 "walking_level": (
                     event.get("extendedProperties", {})
                     .get("private", {})
@@ -447,9 +501,11 @@ def get_trip_events(trip: dict) -> list[dict]:
                     or estimate_walking_level(
                         event.get("summary", "제목 없음"),
                         event.get("location", ""),
-    )
-),
-            })
+                    )
+                ),
+            }
+            item.update(_read_transport_properties(event))
+            events.append(item)
 
         page_token = response.get("nextPageToken")
         if not page_token:
@@ -484,13 +540,21 @@ def get_trip_schedule(trip: dict) -> list[dict]:
             if event_end <= event_start:
                 continue
 
-            day_events.append({
+            day_event = {
                 "id": event["id"],
                 "title": event["title"],
                 "start_time": event_start.strftime("%H:%M"),
                 "end_time": event_end.strftime("%H:%M"),
                 "walking_level": event.get("walking_level", "unknown"),
-            })
+            }
+
+            if "transport_mode" in event:
+                day_event["transport_mode"] = event["transport_mode"]
+
+            if "transport_distance_km" in event:
+                day_event["transport_distance_km"] = event["transport_distance_km"]
+
+            day_events.append(day_event)
 
         schedule.append({
             "date": current_date.isoformat(),
