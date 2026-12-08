@@ -12,6 +12,7 @@ from planner_nodes import condition_analyzer_node, planner_agent_node
 from trip_service import get_active_trip
 from calendar_service import get_today_calendar_events, get_trip_schedule
 from condition_service import get_biometrics_context
+from samsung_health_context import merge_samsung_health_biometrics
 from weather_service import get_trip_weather
 from task_service import get_tasks_context
 from purchase_nodes import purchase_advisor_node  # 구매 어드바이저 (서경)
@@ -353,6 +354,12 @@ def context_collector_node(state: AgentState):
     # 4. 최근 수면·피로도 (SQLite daily_conditions)
     context["biometrics"] = _collect("biometrics", lambda: get_biometrics_context(days=7),
                                      context["biometrics"], errors, sources)
+    # 4-1. 로컬 삼성헬스 내보내기 자료를 선택적으로 병합 (없으면 기존 동작 유지)
+    if os.getenv("SAMSUNG_HEALTH_JSON") or os.path.isfile(os.path.join(os.path.dirname(__file__), "biometrics_local.json")):
+        context["biometrics"] = _collect(
+            "samsung_health", lambda: merge_samsung_health_biometrics(context["biometrics"], context["today"]),
+            context["biometrics"], errors, sources,
+        )
     # 5. 여행지 날씨 (Weather API)
     context["weather"] = (_collect("weather", lambda: get_trip_weather(trip),
                                    context["weather"], errors, sources) if trip else [])
@@ -561,13 +568,14 @@ def plan_actions(state: AgentState) -> list:
             for b in day.get("schedule_blocks") or []:
                 if b.get("task_type") == "break":          # 식사·휴식 블록은 캘린더에 올리지 않음
                     continue
-                actions.append({
-                    "kind": "calendar.add_trip_event",
-                    "args": {"trip_id": trip_id, "title": b.get("title", ""),
-                             "start": f"{day.get('date')} {b.get('start_time')}",
-                             "end": f"{day.get('date')} {b.get('end_time')}",
-                             "walking_level": _walking(b, day)},
-                })
+                args = {"trip_id": trip_id, "title": b.get("title", ""),
+                        "start": f"{day.get('date')} {b.get('start_time')}",
+                        "end": f"{day.get('date')} {b.get('end_time')}",
+                        "walking_level": _walking(b, day)}
+                for field in ("transport_mode", "transport_distance_km"):
+                    if b.get(field) is not None:
+                        args[field] = b[field]
+                actions.append({"kind": "calendar.add_trip_event", "args": args})
 
     elif req == "morning_briefing":
         # 오늘 바뀐 일정 중 '캘린더에 원래 있던 일정'만 시간 이동 (할 일·휴식 블록은 캘린더 일정이 아님)

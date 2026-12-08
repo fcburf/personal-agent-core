@@ -42,3 +42,4 @@ token.json
 *.bak
 *.bak.*
 apply_*_patch.py
+biometrics_local.json
