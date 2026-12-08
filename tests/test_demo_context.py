@@ -1,11 +1,35 @@
 """시연 데이터(CONTEXT_SOURCE=demo) 테스트 — 지인 님 데모 초안, 장면별 기준 날짜. 실행: python tests/test_demo_context.py"""
 import os
+import json
+import tempfile
 from datetime import date
 from helpers import load_graph, quiet
 import critic_rules as cr
 
 g = load_graph()
 START = date(2026, 12, 5)
+NO_FILE = os.path.join(tempfile.gettempdir(), "no_such_samsung_export.json")
+os.environ["SAMSUNG_HEALTH_JSON"] = NO_FILE        # 기본: 삼성 헬스 파일 없음 (로컬 개인 파일과 무관하게 같은 결과)
+
+# 형식 확인용 가짜 삼성 헬스 변환 결과 (실제 개인 기록 아님)
+FAKE_EXPORT = {"biometrics": {
+    "recent": [{"date": f"2026-11-{d:02d}", "sleep_hours": h, "sleep_score": 70, "fatigue_level": None,
+                "steps": st, "distance_km": round(st * 0.0007, 3)}
+               for d, h, st in [(7, None, 8000), (8, 6.9, 4000), (9, 5.6, 3700), (10, None, 1800),
+                                (11, 4.4, 5700), (12, None, 8500), (13, 7.6, 2500)]],
+    "steps_today": 2500, "hourly_steps": [{"hour": h, "steps": 0} for h in range(24)]},
+    "metadata": {"as_of_date": "2026-11-13"}}
+
+
+def with_samsung(fn):
+    path = os.path.join(tempfile.mkdtemp(), "biometrics_local.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(FAKE_EXPORT, f)
+    os.environ["SAMSUNG_HEALTH_JSON"] = path
+    try:
+        return fn()
+    finally:
+        os.environ["SAMSUNG_HEALTH_JSON"] = NO_FILE
 
 
 def ctx(scene):
@@ -86,6 +110,34 @@ def test_retrospective_uses_evening_scene_with_today_spending():
     c = ctx("day2_evening")
     today_records = [r for r in c["spending"]["records"] if r["purchase_date"] == c["today"]]
     assert len(today_records) == 3 and all(r["category"] == "식품" for r in today_records)
+
+
+def test_samsung_export_fills_only_days_before_trip():
+    c = with_samsung(lambda: ctx("day2_evening"))
+    recent = c["biometrics"]["recent"]
+    assert [r["date"] for r in recent][:7] == [f"2026-11-{d:02d}" for d in range(28, 31)] + [f"2026-12-0{d}" for d in range(1, 5)]
+    assert [r["steps"] for r in recent[:7]] == [8000, 4000, 3700, 1800, 5700, 8500, 2500]   # 실제 기록 그대로
+    assert recent[0]["original_date"] == "2026-11-07" and recent[1]["fatigue_level"] is None
+    assert [r["steps"] for r in recent[7:]] == [21500, 24000]          # 여행 중은 시연 이야기 그대로
+    assert c["biometrics"]["steps_today"] == 24000 and cr.impulse_signals(c) == []
+
+
+def test_samsung_export_is_today_for_before_trip_scene():
+    c = with_samsung(lambda: ctx("before_trip"))
+    b = c["biometrics"]
+    assert b["recent"][-1]["date"] == c["today"] == "2026-12-04" and b["steps_today"] == 2500
+    assert len(b["hourly_steps"]) == 24
+
+
+def test_missing_samsung_values_stay_empty_and_collector_marks_source():
+    old = os.environ.get("CONTEXT_SOURCE")
+    os.environ["CONTEXT_SOURCE"] = "demo"
+    try:
+        out = with_samsung(lambda: quiet(g.context_collector_node, {"request_type": "morning_briefing"}))["context_data"]
+    finally:
+        os.environ["CONTEXT_SOURCE"] = old
+    assert out["data_sources"]["biometrics"] == "demo+samsung_health"
+    assert [r["sleep_hours"] for r in out["biometrics"]["recent"]][:4] == [None, 6.9, 5.6, None]   # 없는 값은 지어내지 않음
 
 
 def test_demo_has_same_keys_as_format_example():

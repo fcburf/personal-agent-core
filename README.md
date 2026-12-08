@@ -148,6 +148,8 @@ class RejectedEntry(TypedDict, total=False):
 > **맥락 수집 동작 (11/27)**: 지인 님 서비스(`trip_service`, `calendar_service`, `condition_service`, `weather_service`, `task_service`)에서 실제 데이터를 읽습니다. 소스 하나가 실패하면(구글 로그인 파일 없음, DB 미초기화 등) **그 항목만 예시 데이터로 대체**하고 계속 진행하며, `context_data["data_sources"]`에 항목별 `live` / `dummy(fallback)`, `source_errors`에 원인을 남깁니다. `.env`에 `CONTEXT_SOURCE=dummy`를 넣으면 예시 데이터만 씁니다 (테스트·오프라인 시연).
 
 > **시연 데이터 (11/29)**: `CONTEXT_SOURCE=demo`이면 지인 님 「IISD_데모 일정 초안」(오사카·교토 2박 3일, 예산 80만 원, 1~3일 차 일정·도보량, 수면·피로도, 날씨)을 씁니다. 장면마다 기준 날짜가 자동으로 바뀝니다: 여행 일정 → 여행 전날 / 아침 브리핑 → 2일 차 아침 / 구매 상담 → 2일 차 저녁. 여행 시작일은 `DEMO_TRIP_START=YYYY-MM-DD`, 없으면 실제 오늘 + 1일. Streamlit 사이드바 '맥락 데이터'에서도 고를 수 있습니다 (`graph_core.build_demo_context`).
+>
+> **삼성 헬스 실제 기록 (12/8)**: 프로젝트 폴더에 `biometrics_local.json`이 있으면 시연 데이터의 **여행 전 날짜**(수면·걸음 수 그래프 앞부분)를 실제 기록으로 바꿉니다. 마지막 기록일이 여행 전날이 되고, 여행 중 날짜(교토 21,500보·USJ 24,000보)는 시연 값 그대로입니다. 측정 안 된 날의 수면은 빈 값으로 두고, 피로도는 비웁니다. 만드는 법: `python samsung_health_import.py 내보내기.zip --end-date 2026-11-13` (지인 님). 개인 기록이라 GitHub에 올리지 않습니다(`.gitignore`). 다른 경로는 `SAMSUNG_HEALTH_JSON`으로 지정합니다.
 
 | 키 | 담당 | 내용 |
 |---|---|---|
@@ -183,7 +185,7 @@ python tests/test_db.py               # 장기 메모리 DB 스키마 (임시 DB
 python tests/test_purchase_advisor.py # 구매 어드바이저 (수량·후보·거절 이력 반영, 결정 저장)
 python tests/test_critic.py           # Critic 코드 검사 조건(T·A·D·PA·PB…), 커뮤니케이터 문구
 python tests/test_ui.py               # 화면 도우미 (진행 단계 이름, 검토 회차, 일정 전후 비교 표)
-python tests/test_demo_context.py     # 시연 데이터 (장면별 기준 날짜, 오늘 일정만, 남은 도보 '많음' 날짜)
+python tests/test_demo_context.py     # 시연 데이터 (장면별 기준 날짜, 오늘 일정만, 남은 도보 '많음' 날짜, 새 데이터 칸, 삼성 헬스 연결)
 python tests/test_action_executor.py # 승인 후 기록 (캘린더 등록·이동 계획, 구매 결정 DB 저장, 실패해도 계속)
 ```
 - 경로 테스트는 `tests/helpers.py`가 `CONTEXT_SOURCE=dummy`(예시 맥락), `CRITIC_MODE=dummy`(임시 Critic: 첫 검사 반려 → 통과)로 실행합니다.

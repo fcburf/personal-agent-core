@@ -1,4 +1,6 @@
 import os
+import json
+from pathlib import Path
 from datetime import datetime, timedelta
 from typing import Literal
 from pydantic import BaseModel, Field
@@ -12,7 +14,7 @@ from planner_nodes import condition_analyzer_node, planner_agent_node
 from trip_service import get_active_trip
 from calendar_service import get_today_calendar_events, get_trip_schedule
 from condition_service import get_biometrics_context
-from samsung_health_context import merge_samsung_health_biometrics
+from samsung_health_context import merge_samsung_health_biometrics, DEFAULT_FILE as SAMSUNG_HEALTH_FILE
 from weather_service import get_trip_weather
 from task_service import get_tasks_context
 from purchase_nodes import purchase_advisor_node  # 구매 어드바이저 (서경)
@@ -214,6 +216,34 @@ def _ev(eid, title, start, end, walking, location="", adjustable=True, transport
             "transport_mode": transport}
 
 
+def load_samsung_export():
+    """삼성 헬스 변환 파일(biometrics_local.json, 지인 님 samsung_health_import.py 결과)을 읽는다.
+    파일이 없거나 형식이 다르면 None → 시연 데이터는 기존 값 그대로. 개인 기록이라 GitHub에는 올리지 않는다."""
+    path = Path(os.getenv("SAMSUNG_HEALTH_JSON", str(SAMSUNG_HEALTH_FILE)))
+    if not path.is_file():
+        return None
+    try:
+        bio = json.loads(path.read_text(encoding="utf-8")).get("biometrics") or {}
+    except (OSError, ValueError) as e:
+        print(f" -> [시연 데이터] 삼성 헬스 파일을 읽지 못해 기존 값 사용 ({type(e).__name__})")
+        return None
+    rows = sorted((r for r in bio.get("recent") or [] if isinstance(r, dict) and r.get("date")),
+                  key=lambda r: r["date"])
+    return {"recent": rows, "steps_today": bio.get("steps_today"),
+            "hourly_steps": bio.get("hourly_steps") or []} if rows else None
+
+
+def _samsung_days_before_trip(samsung: dict, d) -> list:
+    """삼성 헬스 실제 기록(평소 생활)을 여행 전 날짜로 옮긴다: 마지막 기록일 → 여행 전날(d(-1)).
+    측정 안 된 값은 None 그대로 (지어내지 않음), 피로도는 사용자 입력이라 None."""
+    rows = samsung["recent"]
+    n = len(rows)
+    return [{"date": d(i - n), "sleep_type": "samsung_health", "sleep_score": r.get("sleep_score"),
+             "sleep_hours": r.get("sleep_hours"), "fatigue_level": None,
+             "steps": r.get("steps"), "distance_km": r.get("distance_km"),
+             "original_date": r["date"]} for i, r in enumerate(rows)]
+
+
 def build_demo_context(scene: str = "day2_morning", trip_start=None) -> dict:
     env_start = os.getenv("DEMO_TRIP_START")
     start = trip_start or (datetime.strptime(env_start, "%Y-%m-%d").date() if env_start
@@ -274,11 +304,19 @@ def build_demo_context(scene: str = "day2_morning", trip_start=None) -> dict:
             meals = [{"time": "07:30", "food": "편의점 샌드위치·커피", "place": "숙소 근처 편의점"},
                      {"time": "12:40", "food": "버거 세트", "place": "유니버설 스튜디오 재팬"},
                      {"time": "19:30", "food": "라멘", "place": "난바"}]
-    ctx["biometrics"] = {"recent": [{"date": dt, "sleep_type": "manual", "sleep_score": None,
-                                     "sleep_hours": h, "fatigue_level": f,
-                                     "steps": st, "distance_km": round(st * 0.00072, 1)}   # 보폭 약 72cm
-                                    for dt, h, f, st in recent],
-                         "steps_today": steps}
+    rows = [{"date": dt, "sleep_type": "manual", "sleep_score": None, "sleep_hours": h, "fatigue_level": f,
+             "steps": st, "distance_km": round(st * 0.00072, 1)}                    # 보폭 약 72cm
+            for dt, h, f, st in recent]
+    # 삼성 헬스 실제 기록이 있으면 '여행 전' 날짜만 실제 값으로 바꾼다 (12/8 결정).
+    #   여행 중 날짜(교토 21,500보·USJ 24,000보)는 시연 이야기 그대로 → 평소 대비 여행 중 걸음 수 비교가 보임
+    samsung = load_samsung_export()
+    if samsung:
+        before = _samsung_days_before_trip(samsung, d)
+        rows = before + [r for r in rows if r["date"] >= d(0)]
+        if scene == "before_trip":                  # 장면 ①의 '오늘' = 여행 전날 = 삼성 헬스 마지막 기록일
+            steps = samsung["steps_today"] if samsung["steps_today"] is not None else steps
+            hourly = [(r["hour"], r["steps"]) for r in samsung["hourly_steps"]] or hourly
+    ctx["biometrics"] = {"recent": rows, "steps_today": steps}
     if hourly:
         ctx["biometrics"]["hourly_steps"] = [{"hour": h, "steps": n} for h, n in hourly]
     ctx["meals_today"] = meals
@@ -329,6 +367,8 @@ def context_collector_node(state: AgentState):
         context = build_demo_context(scene)
         context["data_sources"] = {k: "demo" for k in
                                    ("trip", "calendar_events", "trip_schedule", "biometrics", "weather", "tasks", "meals_today")}
+        if any(r.get("sleep_type") == "samsung_health" for r in context["biometrics"]["recent"]):
+            context["data_sources"]["biometrics"] = "demo+samsung_health"   # 여행 전 날짜는 삼성 헬스 실제 기록
         context["source_errors"] = []
         print(f" -> [시연 데이터] 장면={scene}, 오늘={context['today']}")
         return {"context_data": context}
