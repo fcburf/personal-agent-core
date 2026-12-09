@@ -103,6 +103,13 @@ def compare_rows(calendar_events: List[dict], schedule_blocks: List[dict]) -> Li
     return rows
 
 
+def kept_rows(calendar_events: List[dict]) -> List[Dict[str, str]]:
+    """재배치안을 쓰지 않을 때(keep_original·제안 없음): 원래 일정을 모두 '유지'로 (12/9 리드 요청)"""
+    return [{"일정": e.get("title") or str(e.get("id")), "원래": _span(e), "새 일정": _span(e), "변경": "유지",
+             "도보": e.get("walking_level") or ""}
+            for e in sorted(calendar_events or [], key=lambda x: str(x.get("start_time")))]
+
+
 def trip_rows(days: List[dict]) -> List[Dict[str, str]]:
     """여행 일정: 날짜별 블록 (원래 일정이 없으므로 전후 비교 대신 날짜별 표)."""
     rows = []
@@ -151,8 +158,13 @@ def result_tables(values: Dict[str, Any]) -> Dict[str, Any]:
                            "weather_strip": weather_strip(values) if req == "trip_planning" else []}
     if req == "morning_briefing":
         out["briefing_note"] = p.get("briefing_note")
-        out["table"] = compare_rows(ctx.get("calendar_events") or [], p.get("schedule_blocks") or [])
-        out["table_title"] = "일정 전후 비교"
+        events = ctx.get("calendar_events") or []
+        if values.get("critic_verdict") == "keep_original" or not p.get("schedule_blocks"):
+            out["table"] = kept_rows(events)          # 재배치안을 쓰지 않음 → '빠짐'이 아니라 '유지'
+            out["table_title"] = "오늘 일정 (원래대로 유지)"
+        else:
+            out["table"] = compare_rows(events, p.get("schedule_blocks") or [])
+            out["table_title"] = "일정 전후 비교"
     elif req == "trip_planning":
         out["table"] = trip_rows(p.get("days") or [])
         out["table_title"] = "여행 전체 일정"
@@ -211,6 +223,24 @@ def recent_activity_rows(biometrics: dict, today: Optional[str] = None,
             row["이동 거리(km)"] = round(float(r["distance_km"]), 1)
         rows.append(row)
     return rows
+
+
+def activity_title(ctx: dict) -> str:
+    """최근 걸음 수 그래프 제목 — 출처를 구분 (12/9 리드 요청: 여행 중 날짜는 시연 값)
+    여행 전 날짜만 삼성 헬스 실제 기록(sleep_type 'samsung_health')이고 나머지는 시연 값일 수 있다."""
+    src = str((ctx.get("data_sources") or {}).get("biometrics") or "")
+    recent = [r for r in (ctx.get("biometrics") or {}).get("recent") or [] if r.get("steps") is not None]
+    samsung = [r for r in recent if r.get("sleep_type") == "samsung_health"]
+    base = "📈 최근 걸음 수·이동 거리"
+    if samsung and len(samsung) < len(recent):
+        return f"{base} (여행 전: 삼성 헬스 · 여행 중: 시연 값)"
+    if samsung or src == "live" or (ctx.get("data_sources") or {}).get("samsung_health") == "live":
+        return f"{base} (삼성 헬스)"
+    if src.startswith("demo"):
+        return f"{base} (시연 값)"
+    if src.startswith("dummy"):
+        return f"{base} (예시 값)"
+    return base
 
 
 def today_distance(ctx: dict) -> Optional[float]:
@@ -356,7 +386,7 @@ def evidence(values: Dict[str, Any]) -> Dict[str, Any]:
             ev["charts"].append({"type": "energy", "title": "⚡ 오늘 시간대별 컨디션 (높을수록 좋음)", "rows": energy})
         activity = recent_activity_rows(bio, ctx.get("today"), "오늘(지금까지)")
         if activity:
-            ev["charts"].append({"type": "activity", "title": "📈 최근 걸음 수·이동 거리 (삼성 헬스)", "rows": activity})
+            ev["charts"].append({"type": "activity", "title": activity_title(ctx), "rows": activity})
     elif req == "purchase_consultation":
         days = day_steps_rows(ctx)
         if days:
@@ -370,7 +400,7 @@ def evidence(values: Dict[str, Any]) -> Dict[str, Any]:
             ev["charts"].append({"type": "hourly", "title": "🕒 오늘 시간대별 걸음 수", "rows": hourly})
         activity = recent_activity_rows(bio, ctx.get("today"))
         if len(activity) > 1:          # 오늘만 있으면 위 그래프와 같은 내용이라 생략
-            ev["charts"].append({"type": "activity", "title": "📈 최근 걸음 수·이동 거리 (삼성 헬스)", "rows": activity})
+            ev["charts"].append({"type": "activity", "title": activity_title(ctx), "rows": activity})
     elif req == "retrospective":
         days = day_steps_rows(ctx)[:2]                     # 오늘 실제 + 내일 예상
         hourly = hourly_steps_rows(ctx)
