@@ -24,6 +24,8 @@ from categories import DEFAULT_CATEGORY, PURCHASE_CATEGORIES, URGENT_NEED_EXAMPL
 from config import llm_large, llm_small
 from state import get_last_user_message
 from contextlib import closing
+from purchase_candidate_filter import candidate_pool, per_product_quantity
+from purchase_recommendations import select_recommendations
 
 # ---------------------------------------------------------------------
 # 설정값 (Critic 조건표와 같은 기준. 바꿀 때는 원형 님 critic_rules.py와 함께)
@@ -57,6 +59,9 @@ def convert_currency(amount: float, from_cur: str, to_cur: str) -> Optional[floa
     from_cur, to_cur = (from_cur or "").upper(), (to_cur or "").upper()
     if not from_cur or not to_cur or from_cur == to_cur:
         return float(amount)
+    if "THB" in {from_cur,to_cur}:
+        from purchase_fx_runtime import converted
+        return converted(amount,from_cur,to_cur)[0]
     a, b = _fx_to_krw(from_cur), _fx_to_krw(to_cur)
     if not a or not b:
         return None
@@ -85,10 +90,11 @@ class PurchaseIntent(BaseModel):
 
 class CandidateNote(BaseModel):
     id: str = Field(description="후보 상품 id (제공된 표의 id 그대로)")
-    note: str = Field(description="이 후보의 장단점 한 줄. 제공된 표의 가격·매수·남은 일정만 근거로 쓸 것")
+    note: str = Field(description="이 후보의 장단점 한 줄. 제공된 표의 확인된 상품 정보·가격·수량·사용 조건과 남은 일정만 근거로 쓸 것")
 
 
 class AdvisorChoice(BaseModel):
+    ranked_product_ids: List[str] = Field(default_factory=list, description="사용자 요구·사용 조건·남은 일정·예산에 적합한 순서로 selectable=true 후보 id를 나열. chosen_id를 첫 번째로")
     chosen_id: Optional[str] = Field(default=None, description="추천할 후보 id. 고를 수 있는 후보(selectable=true)가 없으면 null")
     daily_usage: int = Field(default=DEFAULT_DAILY_USAGE, ge=1, le=20, description="선택한 상품의 하루 사용량(매·개). 사용자가 말한 양이 있으면 그 값")
     daily_usage_basis: str = Field(default="", description="하루 사용량을 그렇게 본 이유 한 줄 (예: '양쪽 종아리에 1매씩')")
@@ -118,7 +124,9 @@ def _fallback_intent(user_message: str, products: List[dict]) -> dict:
 
 
 def parse_purchase_intent(user_message: str, products: List[dict]) -> dict:
-    product_list = [{"id": str(p.get("id")), "name": p.get("name")} for p in products]
+    product_list = [{"id": str(p.get("id")), "name": p.get("name"), "brand": p.get("brand"),
+                     "purpose_tags": p.get("purpose_tags"), "comparison_group": p.get("comparison_group"),
+                     "reusable": p.get("reusable")} for p in products]
     prompt = f"""당신은 여행 중 구매 상담 에이전트의 '구매 의도 파악' 단계입니다.
 사용자 메시지에서 무엇을, 왜 사려는지만 뽑으세요. 추천이나 판단은 하지 않습니다.
 
@@ -126,6 +134,9 @@ def parse_purchase_intent(user_message: str, products: List[dict]) -> dict:
 - purchase_context는 사용자가 실제로 말한 이유·상황만 한 줄로 적습니다. 없는 사정을 지어내지 마세요.
 - category는 반드시 다음 중 하나: {', '.join(PURCHASE_CATEGORIES)}
 - relevant_product_ids는 아래 상품 목록의 id만 쓸 수 있습니다.
+- 사용자가 브랜드를 지정하지 않으면 특정 브랜드나 냉각 시트로 제한하지 마세요.
+- 전동 기기·마사지볼·수동 도구·냉각 시트는 용도가 다릅니다. 사용자가 밝힌 용도를 기준으로 고르세요.
+- 사용자가 제외한 브랜드·상품은 넣지 마세요. 재사용 기기는 one_time입니다.
 
 [사용자 메시지]
 {user_message}
@@ -287,9 +298,13 @@ def build_candidates(products: List[dict], needed_units: Optional[int], trip: di
         if price is None:
             continue
         cur = (p.get("currency") or trip_currency or "KRW").upper()
-        q = plan_quantity(needed_units, p.get("unit_count") or 1)
+        q = per_product_quantity(p, needed_units, plan_quantity)
         total_price = price * q["quantity"]
         total_trip = convert_currency(total_price, cur, trip_currency or cur)
+        fx_snapshot = {}
+        if "THB" in {cur,trip_currency} and cur != trip_currency:
+            from purchase_fx_runtime import snapshot
+            fx_snapshot = snapshot(cur,trip_currency)
         within = None if (remaining_budget is None or total_trip is None) else total_trip <= remaining_budget
         was_rejected = str(p.get("name")) in rejected_names
         candidates.append({
@@ -301,14 +316,25 @@ def build_candidates(products: List[dict], needed_units: Optional[int], trip: di
             "quantity": q["quantity"],
             "total_units": q["total_units"],
             "total_price": total_price,
-            "total_in_trip_currency": None if total_trip is None else round(total_trip),
+            "total_in_trip_currency": total_trip if "THB" in {cur,trip_currency} else (None if total_trip is None else round(total_trip)),
+            "fx_snapshot": fx_snapshot,
             "unit_price": round(price / max(p.get("unit_count") or 1, 1), 1),
             "within_budget": within,
             "overbuy": q["overbuy"],
             "previously_rejected": was_rejected,
             "source": p.get("source"),
             "source_url": p.get("source_url"),
-            "selectable": (within is not False) and not was_rejected,
+            "selectable": (total_trip is not None) and (within is not False) and not was_rejected and not p.get("is_medicine",False) and not p.get("purchase_blocks"),
+            "comparison_group": p.get("comparison_group"), "reusable": p.get("reusable",False),
+            "is_medicine": p.get("is_medicine",False), "power_type": p.get("power_type"),
+            "weight_g": p.get("weight_g"), "dimensions_mm": p.get("dimensions_mm"),
+            "overseas_use": p.get("overseas_use"),
+            "unit":p.get("unit"), "category":p.get("category"),
+            "facts":p.get("facts",[]), "recommend_when":p.get("recommend_when",[]),
+            "do_not_recommend_when":p.get("do_not_recommend_when",[]),
+            "confirmation_checks":p.get("confirmation_checks",[]),
+            "purchase_blocks":p.get("purchase_blocks",[]), "purchase_checks":p.get("purchase_checks",[]),
+            "selected_option":p.get("selected_option"),
         })
 
     budget_check = {
@@ -332,13 +358,22 @@ def _default_choice(candidates: List[dict]) -> Optional[dict]:
 # ---------------------------------------------------------------------
 def choose_with_llm(user_message: str, intent: dict, candidates: List[dict], schedule: dict, days: Optional[int],
                     budget_check: dict, history: List[dict], rejected: List[dict], critic_feedback: str) -> Optional[dict]:
-    table = [{k: c[k] for k in ("id", "name", "price", "currency", "unit_count", "unit_price", "within_budget",
-                                "previously_rejected", "selectable")} for c in candidates]
+    table = [{k: c.get(k) for k in ("id", "name", "price", "currency", "unit_count", "unit_price",
+                                "quantity", "total_units", "total_price", "total_in_trip_currency",
+                                "overbuy", "within_budget", "previously_rejected", "selectable",
+                                "comparison_group", "reusable", "power_type", "weight_g", "dimensions_mm", "overseas_use",
+                                "facts", "recommend_when", "do_not_recommend_when", "purchase_blocks", "purchase_checks", "selected_option")} for c in candidates]
     prompt = f"""당신은 여행 중 구매 상담 에이전트입니다. 아래 표의 후보 중에서 사용자에게 가장 맞는 것을 고르세요.
-수량과 금액 계산은 시스템이 합니다. 당신은 (1) 어느 후보인지 (2) 하루 사용량 (3) 비교 이유만 정합니다.
+수량과 금액 계산은 시스템이 합니다. 당신은 (1) 어느 후보인지 (2) 하루 사용량 (3) 비교 이유 (4) 후보의 적합도 순서를 정합니다.
 
 [절대 규칙 — Critic 조건표]
 - 표에 없는 가격·매수·성분·효능·리뷰를 쓰지 마세요 (PB1). 상품 효과의 우열을 단정하지 마세요.
+- 매당 가격과 실제 구매 총액을 구분하세요. 여행에 필요한 양만 원하면 필요량을 채우는 최소 총액·남는 양을 우선 설명하세요.
+- 표의 quantity/total_units/total_price/overbuy를 함께 보세요. 매당 저렴하다는 이유만으로 큰 포장을 우선하지 마세요.
+- 하루 사용량은 시연 가정 또는 사용자가 말한 값이며 의학적 권장 사용량이 아닙니다.
+- 자료에 없는 무게·포장 크기·매장 재고·배송일을 추정하거나 구매 링크를 답변에 추가하지 마세요.
+- 기본 추천은 카테고리 전체를 통틀어 가장 적합한 상품 최대 2개입니다. 카테고리별로 하나씩 채우지 마세요. 사용자가 명시적으로 카테고리마다 요청한 경우만 분류별로 비교합니다.
+- ranked_product_ids에 조건을 통과한 후보를 적합한 순서대로 넣고 chosen_id를 첫 번째로 두세요. 구체적 요구와 호환성·사용 조건, 일정·휴대 부담, 예산·필요량을 함께 비교하고 단순 최저가순으로만 고르지 마세요.
 - selectable=false 인 후보는 고르지 마세요 (예산 초과 PA1, 사용자가 거절한 추천 PD2).
 - 남은 일정과 반대되는 이유를 쓰지 마세요 (PB4). 남은 일정은 아래 값이 전부입니다.
 - 같은 카테고리 구매 이력만 근거로 쓰고, 이력이 없으면 취향을 지어내지 마세요 (PC1, PC2).
@@ -385,14 +420,33 @@ def _tomorrow(today_str: str) -> str:
 # ---------------------------------------------------------------------
 # 노드 본체
 # ---------------------------------------------------------------------
+from purchase_fx_runtime import with_purchase_fx
+
+@with_purchase_fx
 def purchase_advisor_node(state: Dict[str, Any]) -> Dict[str, Any]:
     print("[구매 어드바이저] 남은 일정·여행 예산 기준으로 구매 상담 초안 작성 중...")
     ctx = state.get("context_data") or {}
+    # Financial enrichment stays inside the purchase node; shared graph/UI are original.
+    financial_context_attached = False
+    if ctx.get("demo_scene") and os.getenv("OSAKA_PURCHASE_V3", "on").lower() == "on":
+        from osaka_purchase_data import attach_osaka_purchase_data, configure_legacy_advisor_fx
+        ctx = attach_osaka_purchase_data(ctx, os.getenv("OSAKA_FX_MODE", "demo"))
+        financial_context_attached = True
+        if (ctx.get("purchase_data_detail") or {}).get("fx",{}).get("ok",True):
+            configure_legacy_advisor_fx(ctx)
+        else:
+            ctx["products"] = []
+    from purchase_catalog_data import attach_purchase_catalog
+    ctx = attach_purchase_catalog(ctx)
+    financial_context_attached = True
+    from purchase_budget_ledger import sync_purchase_budget
+    ctx = sync_purchase_budget(ctx)
     today_str = ctx.get("today") or date.today().isoformat()
     trip = ctx.get("trip") or {}
     spending = ctx.get("spending") or {}
     products = ctx.get("products") or []
-    user_message = get_last_user_message(state)
+    from purchase_request_context import prepare_purchase_request
+    ctx, user_message = prepare_purchase_request(state, ctx)
 
     prev = state.get("draft_proposal") or {}
     is_purchase_prev = "decision" in prev and "item" in prev
@@ -418,7 +472,26 @@ def purchase_advisor_node(state: Dict[str, Any]) -> Dict[str, Any]:
     days = usage_days(intent["usage_driver"], schedule)
 
     relevant_ids = set(intent.get("relevant_product_ids") or [])
-    pool = [p for p in products if str(p.get("id")) in relevant_ids] or products
+    pool = candidate_pool(user_message, products, relevant_ids)
+    from purchase_catalog_data import apply_rain_conditions
+    pool = apply_rain_conditions(pool, user_message, ctx)
+    from purchase_heat_conditions import apply_heat_conditions
+    pool = apply_heat_conditions(pool, user_message, ctx)
+    from purchase_battery_conditions import apply_battery_conditions
+    pool = apply_battery_conditions(pool, user_message, ctx)
+    if pool and all(str(p.get("comparison_group", "")).startswith(("rain_", "battery_", "heat_")) for p in pool):
+        # Rain gear is one item/pair, not daily sheets proportional to walking days.
+        intent["usage_driver"] = "one_time"
+        days = None
+        from purchase_recommendations import LABELS as RAIN_LABELS
+        rain_types = {p.get("comparison_group") for p in pool}
+        intent["item"] = " · ".join(RAIN_LABELS[g] for g in RAIN_LABELS if g in rain_types)
+        cats = {p.get("category") for p in pool}
+        if len(cats) == 1:
+            intent["category"] = category = next(iter(cats))
+            history = related_purchase_records(spending, category)
+            rejected = rejected_for_category(state.get("rejected_history") or [], category)
+
 
     # ⑤ LLM 선택 (하루 사용량을 알아야 수량이 나오므로 1차 표는 기본 사용량으로 만든다)
     def table_for(daily: int):
@@ -437,14 +510,30 @@ def purchase_advisor_node(state: Dict[str, Any]) -> Dict[str, Any]:
         daily_usage = 1
     needed_units, candidates, budget_check = table_for(daily_usage)
 
+    fx_rows=[c.get('fx_snapshot') for c in candidates if c.get('fx_snapshot')]
+    if fx_rows:
+        value=fx_rows[0]
+        ctx.setdefault('purchase_data_detail',{})['fx']={**value,'rate':float(value['rate']) if value.get('rate') is not None else None,'ok':value.get('status')!='unavailable','source':value.get('source_url')}
     by_id = {c["id"]: c for c in candidates}
     chosen = by_id.get(str((choice or {}).get("chosen_id")))
+    mixed_groups = len({c.get("comparison_group") for c in candidates if c.get("selectable") and c.get("comparison_group")}) > 1
     if not chosen or not chosen["selectable"]:
-        chosen = _default_choice(candidates)   # LLM이 못 고르거나 고를 수 없는 후보를 골랐으면 코드가 고른다
+        chosen = None if mixed_groups else _default_choice(candidates)   # LLM이 못 고르거나 고를 수 없는 후보를 골랐으면 코드가 고른다
     elif chosen["overbuy"] and not is_modify:
         # 필요량의 2배를 넘는 선택(PA5)이면 덜 남거나 더 싼 후보로 바꾼다.
         # 단, 사용자가 수정 요청으로 직접 고른 상품이면 그대로 두고 quantity_basis에 남는 양만 표시한다.
-        chosen = _default_choice(candidates)
+        chosen = _default_choice([c for c in candidates if c.get("comparison_group")==chosen.get("comparison_group")])
+    # Multiple relevant purposes are compared separately, never by one global price.
+    preliminary = select_recommendations(candidates, ctx, user_message,
+                                         None if chosen is None else chosen.get("id"),
+                                       ranked_ids=(choice or {}).get("ranked_product_ids"))
+    if chosen is None and mixed_groups and preliminary["items"]:
+        from purchase_candidate_filter import classify_request
+        if classify_request(user_message)["recognized"]:
+            chosen = by_id.get(str(preliminary["items"][0]["id"]))
+    if chosen and chosen.get("reusable"):
+        intent["usage_driver"] = "one_time"
+        days, needed_units, daily_usage = None, None, 1
     notes = {n["id"]: n["note"] for n in (choice or {}).get("candidate_notes", []) if n.get("id") in by_id}
     for c in candidates:
         c["note"] = notes.get(c["id"], "")
@@ -480,15 +569,34 @@ def purchase_advisor_node(state: Dict[str, Any]) -> Dict[str, Any]:
     hold_reasons: List[str] = []
     revisit_condition = None
     if not candidates:
-        hold_reasons.append("비교할 상품 정보(products)가 없어 가격·매수를 확인할 수 없음")
-        revisit_condition = "상품 이름과 가격을 알려 주면 다시 비교"
+        if pool and all(p.get("price") is None for p in pool):
+            hold_reasons.append("요청에 맞는 상품은 있지만 가격이 확인되지 않아 구매 비교를 보류함")
+            revisit_condition = "해당 상품의 가격을 확인하면 다시 비교"
+        elif products or (ctx.get("purchase_data_detail") or {}).get("catalog_products"):
+            hold_reasons.append("보유 상품 중 현재 요청에 맞는 구매 후보를 확정하지 못함")
+            revisit_condition = "원하는 사용 부위나 방식을 알려 주면 다시 비교"
+        else:
+            hold_reasons.append("비교할 상품 데이터가 로드되지 않음")
+            revisit_condition = "구매 상품 데이터 연결을 확인한 후 다시 비교"
     elif chosen is None:
-        if any(c["within_budget"] is False for c in candidates):
+        if mixed_groups:
+            hold_reasons.append("사용 목적이 다른 후보가 함께 있어 용도를 먼저 확인해야 함")
+            revisit_condition = "원하는 사용 방식·제품 종류를 직접 알려 주면 다시 비교"
+        elif candidates and all(c.get("is_medicine") for c in candidates):
+            hold_reasons.append("의약품은 사용 가능 여부를 약사·제품 설명으로 먼저 확인")
+            revisit_condition = "사용할 수 있는 제품인지 확인한 후 가격 비교"
+        elif any(c.get("purchase_blocks") for c in candidates):
+            blocked = sorted({reason for c in candidates for reason in c.get("purchase_blocks",[])})
+            hold_reasons.append("사용자가 지정한 구매 조건을 확인해야 함: " + "; ".join(blocked))
+            revisit_condition = "조건을 충족하는 상품을 확인하거나 구매 조건을 조정하면 다시 비교"
+        elif any(c["within_budget"] is False for c in candidates):
             hold_reasons.append("모든 후보가 남은 여행 예산을 넘음")
             revisit_condition = "더 저렴한 상품이 있거나 예산을 조정하면 다시 검토"
         else:
             hold_reasons.append("같은 상황에서 이미 거절한 추천뿐이라 다시 권하지 않음")
             revisit_condition = "다른 상품이나 달라진 상황을 알려 주면 다시 검토"
+    if candidates and all(c.get("total_in_trip_currency") is None for c in candidates):
+        hold_reasons.append("환율 조회 실패: 예산 비교와 구매 승인을 보류합니다.")
     if intent["usage_driver"] == "walking_days" and schedule["has_schedule"] and days == 0:
         hold_reasons.append("남은 일정에 도보 '많음'인 날이 없어 필요성이 낮음")
         revisit_condition = revisit_condition or "일정이 바뀌어 많이 걷는 날이 생기면 다시 검토"
@@ -523,6 +631,7 @@ def purchase_advisor_node(state: Dict[str, Any]) -> Dict[str, Any]:
             "quantity": chosen["quantity"], "unit_count": chosen["unit_count"],
             "total_price": chosen["total_price"],
             "total_in_trip_currency": chosen["total_in_trip_currency"],
+            "fx_snapshot": chosen.get("fx_snapshot",{}),
         }
 
     criteria = [c for c in (choice or {}).get("criteria", []) if c] or (
@@ -555,9 +664,20 @@ def purchase_advisor_node(state: Dict[str, Any]) -> Dict[str, Any]:
         "budget_check": budget_check,
         "intent": intent,   # 재작업·수정 요청 때 같은 상담을 이어 가기 위한 값
     }
+    selection = select_recommendations(candidates, ctx, user_message,
+                                       None if chosen is None else chosen.get("id"),
+                                       ranked_ids=(choice or {}).get("ranked_product_ids"))
+    from uuid import uuid4
+    proposal["purchase_request_text"] = user_message
+    proposal["purchase_approval_key"] = uuid4().hex
+    proposal["final_recommendations"] = selection["items"] if decision == "recommend" else []
+    proposal["recommendation_selection"] = {k:v for k,v in selection.items() if k != "items"}
     print(f" -> 결정: {decision}" + (f" / {recommended['name']} × {recommended['quantity']}" if recommended else "")
           + (f" / 보류 이유: {hold_reasons}" if hold_reasons else ""))
-    return {"draft_proposal": proposal}
+    result = {"draft_proposal": proposal}
+    if financial_context_attached:
+        result["context_data"] = ctx
+    return result
 
 
 # ---------------------------------------------------------------------
@@ -566,29 +686,5 @@ def purchase_advisor_node(state: Dict[str, Any]) -> Dict[str, Any]:
 def save_purchase_decision(state: Dict[str, Any], user_response: str = "approved") -> int:
     """구매 상담 결과 한 건을 장기 메모리에 저장하고 행 id를 돌려준다.
     리드 action_executor의 purchase_consultation 분기에서 호출:  save_purchase_decision(state)"""
-    from db_init import get_connection, init_db
-
-    proposal = state.get("draft_proposal") or {}
-    decision = state.get("user_decision") or {}
-    trip = (state.get("context_data") or {}).get("trip") or {}
-    init_db()
-    with closing(get_connection()) as conn, conn:
-        cur = conn.execute(
-            """INSERT INTO purchase_decisions
-               (trip_id, item, category, decision, recommended, user_response,
-                reject_reason_tags, purchase_context, evidence, revisit_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                trip.get("trip_id"),
-                proposal.get("item") or "미상",
-                proposal.get("category"),
-                proposal.get("decision"),
-                json.dumps(proposal.get("recommended"), ensure_ascii=False),
-                user_response,
-                json.dumps(decision.get("reason_tags") or [], ensure_ascii=False),
-                proposal.get("purchase_context"),
-                json.dumps(proposal.get("evidence") or [], ensure_ascii=False),
-                proposal.get("revisit_at"),
-            ),
-        )
-        return cur.lastrowid
+    from purchase_budget_ledger import save_decision
+    return save_decision(state,user_response)

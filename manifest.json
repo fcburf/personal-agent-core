@@ -1,0 +1,15 @@
+{
+  "product_count": 19,
+  "image_count": 19,
+  "destinations": {
+    "japan": 15,
+    "bangkok": 4
+  },
+  "scenario_counts": {
+    "travel_care": 5,
+    "rain_outdoor": 5,
+    "low_battery": 5,
+    "bangkok_outdoor_heat": 4
+  },
+  "scope": "현재 앱에 연결된 구매 카탈로그"
+}

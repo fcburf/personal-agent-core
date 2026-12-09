@@ -1,0 +1,61 @@
+{
+  "baseline": "personal_agent_Japan & Bangkok(1).zip",
+  "team_original": "personal-agent-core-main (2)(1).zip",
+  "changed_existing_files": [
+    ".env.example",
+    "README.md",
+    "README_PURCHASE_CONNECTED.md",
+    "graph_core.py",
+    "purchase_catalog_data.py",
+    "purchase_destination_data.py",
+    "purchase_filter_bridge.py",
+    "purchase_terminal_test.py",
+    "run_app.py",
+    "streamlit_app.py",
+    "streamlit_purchase_demo.py",
+    "tests/helpers.py",
+    "tests/test_purchase_advisor.py",
+    "tests/test_purchase_streamlit.py",
+    "tests/test_ui.py",
+    "먼저읽기.md",
+    "실행.bat"
+  ],
+  "added_files": [
+    "test_launcher_settings.py"
+  ],
+  "protected_service_files_equal_to_team_original": [
+    "graph_core.py",
+    "planner_nodes.py",
+    "critic_nodes.py",
+    "critic_rules.py",
+    "state.py",
+    "calendar_service.py",
+    "calendar_sync_service.py",
+    "trip_service.py",
+    "condition_service.py",
+    "db_init.py",
+    "config.py",
+    "ui_helpers.py",
+    "requirements.txt"
+  ],
+  "existing_configuration_and_database": "byte-identical to uploaded latest project",
+  "launcher": "current interpreter; inherits environment; no settings override, automatic install, or key copying",
+  "graph_core": "restored exact team original",
+  "catalog": {
+    "japan_care": 5,
+    "japan_rain": 5,
+    "japan_battery": 5,
+    "bangkok_heat": 4
+  },
+  "validation": {
+    "purchase_and_launcher_unittest": 43,
+    "full_tests_pytest": 141,
+    "streamlit_main_start": "passed",
+    "bangkok_card_and_browse_form": "passed"
+  },
+  "limitations": [
+    "Gemini response generation mocked in tests",
+    "Windows batch routing inspected, not executed on Windows",
+    "Reference FX, prices and stock are not card settlement/current local inventory guarantees"
+  ]
+}
