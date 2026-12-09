@@ -18,6 +18,7 @@ from samsung_health_context import merge_samsung_health_biometrics, DEFAULT_FILE
 from weather_service import get_trip_weather
 from task_service import get_tasks_context
 from purchase_nodes import purchase_advisor_node  # 구매 어드바이저 (서경)
+from recall_nodes import recall_interview_node    # 저녁 회고·당일 (서경)
 from critic_nodes import run_critic, build_message  # Critic·커뮤니케이터 문구 (원형)
 from db_init import init_db
 
@@ -411,19 +412,6 @@ def context_collector_node(state: AgentState):
     context["source_errors"] = errors
     return {"context_data": context}
 
-
-def recall_interview_node(state: AgentState):
-    """[임시 더미] TODO(서경): 실제 회상 인터뷰로 교체. 출력 형식은 state.RecallResult"""
-    print("[회상 인터뷰] 과거 구매 만족도 인터뷰 진행 중... (현재 더미)")
-    return {"draft_proposal": {
-        "purchase_id": 1,
-        "recall_stage": "1_week",
-        "questions": ["블루투스 이어폰, 써보니 어떠셨나요?"],
-        "satisfaction": None,
-        "reason_tags": [],
-        "comment": None,
-        "skipped": False,
-    }}
 
 MAX_REWORK = 2  # 플래너 등 역할 에이전트가 다시 도는 최대 횟수 (Critic 검사는 최대 3번)
 SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
