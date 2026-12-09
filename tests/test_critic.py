@@ -205,6 +205,98 @@ def fake_llm(llm):
             sys.modules.pop("config", None)
 
 
+# ---------- PB5 근거 없는 건강 단정 (12/6 회의, 구매 상담 확장) ----------
+def test_PB5_flags_definite_health_claims_and_dosage():
+    for text in ("두리안을 먹고 술을 마시면 반드시 복통이 생깁니다.",
+                 "길거리 얼음은 무조건 배탈이 납니다.",
+                 "타이레놀 2알씩 드세요.",
+                 "발이 아픈 건 족저근막염입니다."):
+        p = advise(); p["cautions"] = [text]
+        assert "PB5" in rules(cr.check_purchase(p, demo_context(), EVENING)), text
+
+
+def test_PB5_allows_general_caution_wording():
+    p = advise()
+    p["cautions"] = [{"text": "두리안과 술을 함께 먹으면 속이 불편할 수 있다고 일반적으로 알려져 있어요."},
+                     {"text": "길거리 얼음은 배탈이 날 수 있으니 주의하세요."}]
+    assert "PB5" not in rules(cr.check_purchase(p, demo_context(), EVENING))
+
+
+def test_PB5_also_checks_hold_answers():
+    p = advise(); p["decision"] = "hold"; p["recommended"] = None; p["revisit_at"] = "2026-12-03"
+    p["cautions"] = ["오늘 밤 술을 마시면 확실히 숙취가 생깁니다."]
+    vs = cr.check_purchase(p, demo_context(), EVENING)
+    assert "PB5" in rules(vs) and cr.max_severity(vs) == "high"
+
+
+def test_demo_purchase_has_no_PB5():
+    assert "PB5" not in rules(cr.check_purchase(advise(), demo_context(), EVENING))
+
+
+# ---------- 당일 회고 (recall_stage "daily", 12/7 리드 확정) ----------
+DAILY_CTX = {"today": "2026-12-07",
+             "biometrics": {"steps_today": 24000, "recent": [{"date": "2026-12-07", "steps": 24000, "distance_km": 17.4}]},
+             "trip_schedule": [{"date": "2026-12-08", "events": [{"title": "도톤보리", "walking_level": "많음"}]}]}
+
+
+def daily(**kw):
+    p = {"recall_stage": "daily", "summary": "오늘 24,000보, 17.4km를 걸었어요. 점심은 라멘이었어요.",
+         "questions": ["오늘 산 휴족시간은 써 보셨어요?"],
+         "tomorrow_tips": [{"target": "일정", "text": "오전에 쉬는 시간을 30분 넣어 볼게요.", "basis": "오늘 24,000보, 내일 도보 많음"},
+                           {"target": "구매", "text": "휴족시간은 남은 걸 먼저 써요.", "basis": "오늘 18매입 구매"}]}
+    p.update(kw)
+    return p
+
+
+def test_daily_review_passes_clean_proposal():
+    assert cr.check_recall(daily(), DAILY_CTX) == []
+
+
+def test_RC2_allows_daily_and_still_rejects_unknown_stage():
+    assert "RC2" not in rules(cr.check_recall(daily(), DAILY_CTX))
+    assert "RC2" in rules(cr.check_recall(daily(recall_stage="evening"), DAILY_CTX))
+
+
+def test_RA4_empty_summary():
+    assert "RA4" in rules(cr.check_recall(daily(summary="  "), DAILY_CTX))
+
+
+def test_RB3_numbers_must_match_data():
+    assert "RB3" in rules(cr.check_recall(daily(summary="오늘 30,000보를 걸었어요."), DAILY_CTX))
+    assert "RB3" in rules(cr.check_recall(daily(summary="오늘 3만 보 걸었어요."), DAILY_CTX))
+    assert "RB3" in rules(cr.check_recall(daily(summary="오늘 25km나 이동했어요."), DAILY_CTX))
+    assert "RB3" not in rules(cr.check_recall(daily(summary="오늘 2만 4천 보 가까이, 약 17km 걸었어요."), DAILY_CTX))
+    assert "RB3" not in rules(cr.check_recall(daily(summary="오늘 2.4만 보 걸었어요."), DAILY_CTX))
+
+
+def test_RB4_tips_need_target_and_basis():
+    vs = cr.check_recall(daily(tomorrow_tips=[{"target": "일정", "text": "일찍 자요", "basis": ""},
+                                              {"target": "쇼핑", "text": "기념품", "basis": "예산"}]), DAILY_CTX)
+    assert [v["rule"].split("_")[0] for v in vs].count("RB4") == 2 and cr.max_severity(vs) == "high"
+
+
+def test_RB5_health_assertion_in_review():
+    vs = cr.check_recall(daily(summary="오늘 24,000보를 걸었으니 내일은 반드시 근육통이 생깁니다."), DAILY_CTX)
+    assert "RB5" in rules(vs)
+
+
+def test_purchase_recall_stage_skips_daily_checks():
+    p = {"recall_stage": "1_week", "questions": ["써 보니 어떠셨어요?"]}
+    assert cr.check_recall(p, DAILY_CTX) == []                     # summary·tomorrow_tips 없어도 통과 (보관 조건)
+
+
+def test_daily_review_uses_daily_llm_rules():
+    assert "RD2" in cn._llm_rules_for("retrospective", {"recall_stage": "daily"})
+    assert "RB1" not in cn._llm_rules_for("retrospective", {"recall_stage": "daily"})
+    assert "RB1" in cn._llm_rules_for("retrospective", {"recall_stage": "1_week"})
+
+
+def test_recall_text_shows_summary_tips_and_questions():
+    t = cn._recall_text(daily(), DAILY_CTX)
+    assert "24,000보" in t and "📅 오전에 쉬는 시간" in t and "🛍️ 휴족시간" in t and "- 오늘 산 휴족시간" in t
+    assert "\n\n편할 때 답해" in t
+
+
 def purchase_state(p=None, ctx=None):
     return {"request_type": "purchase_consultation", "draft_proposal": p or advise(),
             "context_data": ctx or demo_context(), "messages": [], "rejected_history": []}

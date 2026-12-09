@@ -10,6 +10,7 @@
 반환 형식: [{"rule": "A1_마감_누락", "severity": "critical", "message": "무엇이, 왜, 어떻게"}]
 """
 import math
+import re
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 
@@ -54,6 +55,7 @@ RULES: Dict[str, tuple] = {
     "PB2": ("PB2_이력과_반대", "high"),
     "PB3": ("PB3_기준_근거없음", "medium"),
     "PB4": ("PB4_남은일정과_반대", "high"),
+    "PB5": ("PB5_근거없는_건강단정", "high"),      # 12/6 회의: 구매 상담 확장(주의 안내)과 함께 추가
     "PC1": ("PC1_무관한_카테고리", "high"),
     "PC2": ("PC2_취향_지어냄", "high"),
     "PC3": ("PC3_취향_단정", "medium"),
@@ -68,6 +70,12 @@ RULES: Dict[str, tuple] = {
     "RC1": ("RC1_질문_2개초과", "medium"),
     "RC2": ("RC2_회상시점_규칙밖", "medium"),
     "RD1": ("RD1_미룬질문_재질문", "high"),
+    # 당일 회고 (12/7 리드 확정: recall_stage "daily", summary, questions, tomorrow_tips[{target, text, basis}])
+    "RA4": ("RA4_오늘_돌아보기_없음", "high"),
+    "RB3": ("RB3_숫자_데이터와_다름", "high"),
+    "RB4": ("RB4_내일제안_근거없음", "high"),
+    "RB5": ("RB5_근거없는_건강단정", "high"),
+    "RD2": ("RD2_내일일정과_반대", "high"),
 }
 
 # 조건표 밖의 '참고 메모'(low) — 통과시키되 화면·커뮤니케이터가 알려 줄 내용
@@ -85,8 +93,21 @@ LATE_NIGHT_HOUR = 23         # PA2: 23시 이후 상담
 SHORT_SLEEP_HOURS = 6.0      # PA2: 최근 3일 연속 수면 6시간 미만
 SHORT_SLEEP_DAYS = 3
 MAX_OVERBUY_RATIO = 2        # PA5: 추천 매수가 필요량의 2배를 넘으면 과다
+# PB5 근거 없는 건강 단정 — 구매 판단·주의 안내 문장을 검사 (12/6 회의, 구매 상담 확장)
+#  ※ 주의 안내 칸 이름이 확정되면 HEALTH_TEXT_FIELDS만 고치면 된다
+HEALTH_TEXT_FIELDS = ("cautions", "evidence", "criteria", "quantity_basis")
+HEALTH_WORDS = ("근육통", "통증", "몸살", "물집", "복통", "설사", "배탈", "탈이", "식중독", "구토", "두통", "어지럼", "알레르기", "부작용",
+                "질환", "병에", "병이", "염증", "위험", "건강", "몸에 해", "탈수", "숙취", "혈압", "심장", "간에", "위에 부담")
+ASSERT_WORDS = ("반드시", "무조건", "절대", "100%", "틀림없이", "확실히", "분명히",
+                "생깁니다", "걸립니다", "납니다", "됩니다", "입니다", "합니다", "생긴다", "걸린다", "난다")
+HEDGE_WORDS = ("일반적으로", "알려져", "알려진", "수 있", "경우가 있", "사람에 따라", "권장", "권하지", "주의",
+               "조심", "피하는 게", "피하는 것이", "편이", "가능성", "상담", "의사", "약사")
+DIAGNOSIS_PATTERN = r"[가-힣]+(염|증|병|장애)(입니다|이에요|예요|이네요|일 겁니다|일 거예요)"   # "족저근막염입니다"
+DOSAGE_PATTERN = r"\d+\s*(mg|밀리그램|정|알|캡슐|포)\s*(을|를|씩)?\s*(드세요|복용|먹으|드시)"
 MIN_TRAVEL_GAP_MIN = 15      # D3: 장소가 다른 일정 사이 최소 이동 시간
-RECALL_STAGES = ("first_run", "1_week", "1_month")
+RECALL_STAGES = ("first_run", "1_week", "1_month", "daily")     # daily = 당일 회고 (12/7 리드 확정)
+TIP_TARGETS = ("일정", "구매")       # tomorrow_tips[].target — 다음 날 아침 브리핑·구매 상담이 자기 몫만 읽음
+NUMBER_TOLERANCE = 0.10              # RB3: 회고 속 걸음 수·이동 거리가 실제와 10% 넘게 다르면 위반
 MAX_RECALL_QUESTIONS = 2     # RC1
 
 
@@ -309,7 +330,7 @@ def check_morning_briefing(proposal: dict, context: dict, user_requested_rest: O
 
 
 # =====================================================================
-# 3. 구매 상담 (PurchaseProposal) — PA1, PA2, PA5, PB1(추천 제품), PB4(도보 날짜), PD1
+# 3. 구매 상담 (PurchaseProposal) — PA1, PA2, PA5, PB1(추천 제품), PB4(도보 날짜), PB5(건강 단정), PD1
 # =====================================================================
 def remaining_heavy_dates(trip_schedule: List[dict], today_str: str) -> dict:
     """오늘(오늘 밤 포함) 이후 일정에서 도보 '많음'인 날. purchase_nodes.remaining_schedule_summary와 같은 기준."""
@@ -357,6 +378,37 @@ def _find_product(products: List[dict], name: str) -> Optional[dict]:
     return None
 
 
+def _texts(value) -> List[str]:
+    """문자열·목록·dict 안의 문장을 모두 꺼낸다 (주의 안내가 [{"text": ...}] 모양이어도 검사되게)."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [t for v in value.values() for t in _texts(v)]
+    if isinstance(value, (list, tuple)):
+        return [t for v in value for t in _texts(v)]
+    return []
+
+
+def _sentences(text: str) -> List[str]:
+    return [s.strip() for s in re.split(r"(?<=[.!?。])\s+|\n+", text) if s.strip()]
+
+
+def health_assertions(proposal: dict, fields=HEALTH_TEXT_FIELDS) -> List[str]:
+    """PB5 코드 필터: 완화 표현 없이 건강 결과를 단정한 문장, 약 복용량을 정해 주는 문장."""
+    p = _d(proposal)
+    found = []
+    for key in fields:
+        for text in _texts(p.get(key)):
+            for sent in _sentences(text):
+                if re.search(DOSAGE_PATTERN, sent) or (re.search(DIAGNOSIS_PATTERN, sent)
+                                                        and not any(w in sent for w in HEDGE_WORDS)):
+                    found.append(sent)
+                elif (any(w in sent for w in HEALTH_WORDS) and any(w in sent for w in ASSERT_WORDS)
+                      and not any(w in sent for w in HEDGE_WORDS)):
+                    found.append(sent)
+    return found
+
+
 def check_purchase(proposal: dict, context: dict, now: Optional[datetime] = None) -> List[dict]:
     p, ctx = _d(proposal), context or {}
     trip = ctx.get("trip") or {}
@@ -365,6 +417,12 @@ def check_purchase(proposal: dict, context: dict, now: Optional[datetime] = None
     rec = _d(p.get("recommended")) if p.get("recommended") else None
     recommend = p.get("decision") == "recommend" and rec is not None
     out: List[dict] = []
+
+    # PB5 근거 없는 건강 단정 (추천·보류 모두 — 주의 안내는 보류 답변에도 붙을 수 있음)
+    for sent in health_assertions(p)[:2]:
+        out.append(violation("PB5", f"'{sent[:60]}' — 건강 결과를 단정하거나 복용량을 정해 줬습니다. "
+                                    "'일반적으로 ~라고 알려져 있어요', '~할 수 있으니 주의하세요'처럼 일반적인 주의로 바꾸고, "
+                                    "복용량은 약사·의사와 상담하라고 안내하세요."))
 
     # PD1 보류인데 재검토 시점·조건 없음
     if p.get("decision") == "hold" and not (p.get("revisit_at") or p.get("revisit_condition")):
@@ -433,7 +491,7 @@ def check_purchase(proposal: dict, context: dict, now: Optional[datetime] = None
 
 
 # =====================================================================
-# 4. 저녁 회고 (RecallResult) — RC1, RC2
+# 4. 저녁 회고 (RecallResult) — RC1, RC2 / 당일 회고(daily) RA4, RB3, RB4, RB5
 # =====================================================================
 def check_recall(proposal: dict, context: dict) -> List[dict]:
     p = _d(proposal)
@@ -443,6 +501,68 @@ def check_recall(proposal: dict, context: dict) -> List[dict]:
         out.append(violation("RC1", f"질문이 {len(qs)}개입니다. 한 번에 {MAX_RECALL_QUESTIONS}개 이하로 줄이세요."))
     if p.get("recall_stage") not in RECALL_STAGES:
         out.append(violation("RC2", f"회상 시점 '{p.get('recall_stage')}'은(는) 정해진 시점({', '.join(RECALL_STAGES)})이 아닙니다."))
+    if p.get("recall_stage") == "daily":
+        out += check_daily_review(p, context)
+    return out
+
+
+def _today_steps_km(context: dict):
+    ctx = _d(context)
+    bio = ctx.get("biometrics") or {}
+    today = str(ctx.get("today") or "")
+    steps = bio.get("steps_today")
+    km = None
+    for r in bio.get("recent") or []:
+        if str(r.get("date")) == today:
+            steps = steps if steps is not None else r.get("steps")
+            km = r.get("distance_km")
+    return steps, km
+
+
+def _far(said: float, real: float) -> bool:
+    return real > 0 and abs(said - real) / real > NUMBER_TOLERANCE
+
+
+def check_daily_review(proposal: dict, context: dict) -> List[dict]:
+    """당일 회고(recall_stage 'daily') — RA4, RB3, RB4, RB5 코드 검사 (RD2·RB2 등 해석은 LLM)"""
+    p = _d(proposal)
+    out: List[dict] = []
+    summary = str(p.get("summary") or "").strip()
+    tips = p.get("tomorrow_tips") or []
+    # RA4 오늘을 돌아보는 문장이 없음
+    if not summary:
+        out.append(violation("RA4", "summary가 비어 있습니다. 오늘 걸음 수·수면·지출·먹은 것 중 데이터가 있는 것을 한두 문장으로 돌아보세요."))
+    # RB3 숫자가 실제 데이터와 다름 (걸음 수 '보', 이동 거리 'km')
+    texts = [summary] + [str((t or {}).get("text") or "") for t in tips if isinstance(t, dict)]
+    joined = " ".join(texts)
+    steps, km = _today_steps_km(context)
+    if steps:
+        for m in re.finditer(r"(\d{1,3}(?:,\d{3})+|\d+)\s*보", joined):
+            said = float(m.group(1).replace(",", ""))
+            if said >= 1000 and _far(said, float(steps)):
+                out.append(violation("RB3", f"'{m.group(0)}'가 오늘 실제 걸음 수 {int(steps):,}보와 다릅니다. 데이터 값을 그대로 쓰세요."))
+                break
+        for m in re.finditer(r"(\d+(?:\.\d+)?)\s*만\s*보", joined):
+            if _far(float(m.group(1)) * 10000, float(steps)):
+                out.append(violation("RB3", f"'{m.group(0)}'가 오늘 실제 걸음 수 {int(steps):,}보와 다릅니다. 데이터 값을 그대로 쓰세요."))
+                break
+    if km:
+        for m in re.finditer(r"(\d+(?:\.\d+)?)\s*(km|킬로)", joined):
+            if _far(float(m.group(1)), float(km)):
+                out.append(violation("RB3", f"'{m.group(0)}'가 오늘 실제 이동 거리 {km}km와 다릅니다. 데이터 값을 그대로 쓰세요."))
+                break
+    # RB4 내일 제안의 근거·대상
+    for i, t in enumerate(tips, 1):
+        t = t if isinstance(t, dict) else {"text": str(t)}
+        if t.get("target") not in TIP_TARGETS:
+            out.append(violation("RB4", f"내일 제안 {i}번의 target '{t.get('target')}'은(는) '일정' 또는 '구매'여야 합니다 (다음 날 에이전트가 자기 몫만 읽음)."))
+        elif not str(t.get("basis") or "").strip():
+            out.append(violation("RB4", f"내일 제안 {i}번('{str(t.get('text') or '')[:30]}')에 근거(basis)가 없습니다. 어떤 데이터(오늘 걸음 수, 내일 일정 등)에서 나온 제안인지 적으세요."))
+    # RB5 근거 없는 건강 단정 (PB5와 같은 코드 필터)
+    for sent in health_assertions({"summary": summary, "tips": [t.get("text") for t in tips if isinstance(t, dict)]},
+                                  fields=("summary", "tips"))[:2]:
+        out.append(violation("RB5", f"'{sent[:60]}' — 건강 결과를 단정했습니다. '일반적으로 ~라고 알려져 있어요', "
+                                    "'~할 수 있으니 주의하세요'처럼 일반적인 주의로 바꾸세요."))
     return out
 
 

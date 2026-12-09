@@ -146,7 +146,8 @@ def result_tables(values: Dict[str, Any]) -> Dict[str, Any]:
     ctx = values.get("context_data") or {}
     out: Dict[str, Any] = {"request_type": req, "briefing_note": None, "table": [], "table_title": None,
                            "data_sources": ctx.get("data_sources") or {}, "evidence": evidence(values),
-                           "card": condition_card(values) if req in ("morning_briefing", "purchase_consultation") else None,
+                           "card": (condition_card(values) if req in ("morning_briefing", "purchase_consultation")
+                                    else day_review_card(values) if req == "retrospective" else None),
                            "weather_strip": weather_strip(values) if req == "trip_planning" else []}
     if req == "morning_briefing":
         out["briefing_note"] = p.get("briefing_note")
@@ -158,6 +159,10 @@ def result_tables(values: Dict[str, Any]) -> Dict[str, Any]:
     elif req == "purchase_consultation":
         out["table"] = candidate_rows(p, (ctx.get("trip") or {}).get("currency") or "KRW")
         out["table_title"] = "비교한 상품"
+        out["cautions"] = caution_texts(p)
+    elif req == "retrospective":
+        out["table"] = today_review_rows(ctx.get("calendar_events") or [])
+        out["table_title"] = "오늘 일정 돌아보기"
     return out
 
 
@@ -169,6 +174,70 @@ def result_tables(values: Dict[str, Any]) -> Dict[str, Any]:
 # 도보량 → 시간당 예상 걸음 수 (임시 추정값. 삼성 헬스 실제 데이터를 받으면 보정)
 WALK_STEPS_PER_HOUR = {"많음": 3000, "보통": 1500, "적음": 500}
 SHORT_SLEEP_LINE = 6.0      # Critic PA2와 같은 기준 (6시간 미만 = 수면 부족)
+# 12/7 리드 확정: 일정마다 transport_mode (모르면 칸 없음), biometrics.recent[].steps·distance_km
+TRANSPORT_MODES = ("도보", "대중교통", "택시", "기타")
+TRANSPORT_ICON = {"도보": "🚶", "대중교통": "🚃", "택시": "🚕", "기타": "🧭"}
+
+
+def transport_summary(events: List[dict]) -> Optional[str]:
+    """일정들의 이동 수단을 '🚶 도보 2 · 🚃 대중교통 1'처럼 요약. 이동 수단이 하나도 없으면 None"""
+    counts = {m: 0 for m in TRANSPORT_MODES}
+    for e in events or []:
+        m = e.get("transport_mode")
+        if m in counts:
+            counts[m] += 1
+    parts = [f"{TRANSPORT_ICON[m]} {m} {n}" for m, n in counts.items() if n]
+    return " · ".join(parts) if parts else None
+
+
+def events_distance_km(events: List[dict]) -> Optional[float]:
+    """일정별 예상 이동 거리(transport_distance_km, 12/7 리드 확정) 합계. 하나도 없으면 None"""
+    vals = [float(e["transport_distance_km"]) for e in events or [] if e.get("transport_distance_km") is not None]
+    return round(sum(vals), 1) if vals else None
+
+
+def recent_activity_rows(biometrics: dict, today: Optional[str] = None,
+                         today_label: str = "오늘") -> List[Dict[str, Any]]:
+    """최근 며칠 실제 걸음 수·이동 거리 (삼성 헬스 biometrics.recent[].steps·distance_km).
+    오늘 막대는 '구분'을 따로 둬서 색을 바꾼다 (아침엔 '오늘(지금까지)' — 하루가 덜 끝나 적게 보이므로)"""
+    rows = []
+    for r in sorted((biometrics or {}).get("recent") or [], key=lambda x: str(x.get("date"))):
+        if r.get("steps") is None:
+            continue
+        is_today = today is not None and str(r.get("date")) == str(today)
+        row = {"날짜": str(r.get("date"))[5:], "걸음 수": int(r["steps"]),
+               "구분": today_label if is_today else "지난 기록"}
+        if r.get("distance_km") is not None:
+            row["이동 거리(km)"] = round(float(r["distance_km"]), 1)
+        rows.append(row)
+    return rows
+
+
+def today_distance(ctx: dict) -> Optional[float]:
+    """오늘 이동 거리(km): biometrics.recent 중 오늘 날짜의 distance_km"""
+    today = str(ctx.get("today") or "")
+    for r in (ctx.get("biometrics") or {}).get("recent") or []:
+        if str(r.get("date")) == today and r.get("distance_km") is not None:
+            return round(float(r["distance_km"]), 1)
+    return None
+
+
+def tomorrow_events(ctx: dict) -> List[dict]:
+    """trip_schedule에서 오늘 다음 날의 일정"""
+    today = str(ctx.get("today") or "")
+    later = sorted((d for d in ctx.get("trip_schedule") or [] if str(d.get("date")) > today),
+                   key=lambda d: str(d.get("date")))
+    return (later[0].get("events") or []) if later else []
+
+
+def caution_texts(proposal: dict) -> List[str]:
+    """구매 상담 주의 안내 (draft_proposal.cautions: 문자열 목록 또는 [{"text": ...}])"""
+    out = []
+    for c in (proposal or {}).get("cautions") or []:
+        t = c.get("text") if isinstance(c, dict) else c
+        if t:
+            out.append(str(t))
+    return out
 
 
 def _hours(ev: dict) -> float:
@@ -285,6 +354,9 @@ def evidence(values: Dict[str, Any]) -> Dict[str, Any]:
         energy = energy_rows(values.get("condition_score"))
         if energy:
             ev["charts"].append({"type": "energy", "title": "⚡ 오늘 시간대별 컨디션 (높을수록 좋음)", "rows": energy})
+        activity = recent_activity_rows(bio, ctx.get("today"), "오늘(지금까지)")
+        if activity:
+            ev["charts"].append({"type": "activity", "title": "📈 최근 걸음 수·이동 거리 (삼성 헬스)", "rows": activity})
     elif req == "purchase_consultation":
         days = day_steps_rows(ctx)
         if days:
@@ -296,6 +368,16 @@ def evidence(values: Dict[str, Any]) -> Dict[str, Any]:
         hourly = hourly_steps_rows(ctx)
         if hourly:
             ev["charts"].append({"type": "hourly", "title": "🕒 오늘 시간대별 걸음 수", "rows": hourly})
+        activity = recent_activity_rows(bio, ctx.get("today"))
+        if len(activity) > 1:          # 오늘만 있으면 위 그래프와 같은 내용이라 생략
+            ev["charts"].append({"type": "activity", "title": "📈 최근 걸음 수·이동 거리 (삼성 헬스)", "rows": activity})
+    elif req == "retrospective":
+        days = day_steps_rows(ctx)[:2]                     # 오늘 실제 + 내일 예상
+        hourly = hourly_steps_rows(ctx)
+        if hourly:
+            ev["charts"].append({"type": "hourly", "title": "🕒 오늘 시간대별 걸음 수", "rows": hourly})
+        if days:
+            ev["charts"].append({"type": "days", "title": "👣 오늘과 내일 걸음 수", "rows": days})
     elif req == "trip_planning":
         rows = trip_walk_rows(p.get("days") or [], ctx.get("weather") or [])
         if rows:
@@ -433,6 +515,13 @@ def condition_card(values: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 gap = days[1]["걸음 수"] - days[0]["걸음 수"]
                 t += f" · 내일 예상 <b>{days[1]['걸음 수']:,}보</b> ({abs(gap):,}보 {'적음' if gap < 0 else '많음'})"
             lines.append(t)
+        km = today_distance(ctx)
+        if km is not None:
+            lines.append(f"📏 오늘 이동 거리 <b>{km}km</b>")
+        moves = transport_summary(tomorrow_events(ctx))
+        dist = events_distance_km(tomorrow_events(ctx))
+        if moves or dist is not None:
+            lines.append("🗺️ 내일 이동: " + " · ".join(x for x in (moves, f"예상 {dist}km" if dist is not None else None) if x))
     elif bio.get("steps_today") is not None and values.get("request_type") == "morning_briefing":
         lines.append(f"👣 오늘 지금까지 <b>{bio['steps_today']:,}보</b>")
     return {"mood": mood, "title": MOOD_TEXT[mood][0] if mood else "오늘의 상태",
@@ -445,3 +534,136 @@ def weather_strip(values: Dict[str, Any]) -> List[Dict[str, Any]]:
     ctx = values.get("context_data") or {}
     rows = trip_walk_rows((values.get("draft_proposal") or {}).get("days") or [], ctx.get("weather") or [])
     return [r for r in rows if r.get("날씨")]
+
+
+# =====================================================================
+# 저녁 회고 화면 (12/6 회의: 당일 회고 장면 1개 포함)
+#   "오늘 하루 표정" 카드 + 오늘 걸음 그래프 + 오늘 일정 돌아보기 표
+#   회고 에이전트 출력 모양(RecallResult)에 기대지 않고 맥락 데이터만으로 그린다 → 에이전트 구현과 상관없이 동작
+#   목적: 오늘(걸음·수면·지출·먹은 것)을 돌아보고 내일 일정·구매에 반영 → 카드 아래에 '내일 미리보기'
+# =====================================================================
+DAY_MOOD_TEXT = {
+    "good": ("가뿐한 하루였어요", "무리 없이 잘 보냈어요. 내일도 지금 페이스면 좋아요."),
+    "okay": ("알찬 하루였어요", "적당히 움직였어요. 자기 전에 가볍게 스트레칭해 보세요."),
+    "tired": ("고생 많은 하루였어요", "많이 걷고 피로가 쌓였어요. 오늘은 푹 쉬고, 내일 일정은 무리 없게 볼게요."),
+}
+HEAVY_DAY_STEPS = 20000     # 이만큼 걸으면 '고생 많은 하루' (임시 기준 — 삼성 헬스 데이터로 보정)
+LIGHT_DAY_STEPS = 12000     # 이보다 적게 걷고 잘 잤으면 '가뿐한 하루'
+
+
+def _today_steps(ctx: dict) -> Optional[int]:
+    """오늘 걸음 수: steps_today(실제) → 없으면 hourly_steps 합 → 없으면 None"""
+    bio = ctx.get("biometrics") or {}
+    if bio.get("steps_today") is not None:
+        return int(bio["steps_today"])
+    hourly = bio.get("hourly_steps")
+    return sum(int(r.get("steps") or 0) for r in hourly) if hourly else None
+
+
+def day_mood(ctx: dict) -> Optional[str]:
+    """하루 전체 표정: 많이 걸었거나(2만 보↑) 피로도 4↑, 또는 수면 부족 + 1만 2천 보↑ → tired /
+    1만 2천 보 미만 + 7시간↑ 수면 + 피로도 2↓ → good / 나머지 okay"""
+    steps = _today_steps(ctx)
+    sleep = sleep_rows(ctx.get("biometrics") or {})
+    if steps is None and not sleep:
+        return None
+    h = sleep[-1]["수면(시간)"] if sleep else None
+    f = sleep[-1].get("피로도(1~5)") if sleep else None
+    s = steps or 0
+    if s >= HEAVY_DAY_STEPS or (f is not None and f >= 4) or (h is not None and h < SHORT_SLEEP_LINE and s >= LIGHT_DAY_STEPS):
+        return "tired"
+    if s < LIGHT_DAY_STEPS and (h is None or h >= 7) and (f is None or f <= 2):
+        return "good"
+    return "okay"
+
+
+def _spent_today(ctx: dict) -> List[str]:
+    """오늘 지출 기록을 통화별로 합친 문구 (예: ['3,200 JPY'])"""
+    today = str(ctx.get("today") or "")
+    sums: Dict[str, float] = {}
+    for r in (ctx.get("spending") or {}).get("records") or []:
+        if str(r.get("purchase_date") or "")[:10] == today and r.get("price") is not None:
+            cur = (r.get("currency") or "KRW").upper()
+            sums[cur] = sums.get(cur, 0) + float(r["price"])
+    return [_money(v, cur) for cur, v in sums.items()]
+
+
+def _meals_today(ctx: dict) -> List[str]:
+    """오늘 먹은 것 (12/7 리드 확정: context_data.meals_today = [{"time", "food", "place"?}], 오늘 것만)"""
+    out = []
+    for m in ctx.get("meals_today") or []:
+        food = m.get("food") if isinstance(m, dict) else m
+        place = m.get("place") if isinstance(m, dict) else None
+        if food:
+            out.append(f"{food}({place})" if place else str(food))
+    return out
+
+
+def tomorrow_preview(ctx: dict) -> Optional[Dict[str, Any]]:
+    """내일 미리보기: 내일 날씨 + 일정 기반 예상 걸음 수 + 오늘과 비교한 한 줄"""
+    days = day_steps_rows(ctx)
+    if len(days) < 2:
+        return None
+    today, tmr = days[0], days[1]
+    gap = tmr["걸음 수"] - today["걸음 수"]
+    if tmr["도보 많음"] == "예":
+        tip = "내일도 많이 걷는 일정이 있어요. 발 피로 관리와 중간 휴식을 챙겨요."
+    elif gap < 0:
+        tip = "내일은 오늘보다 덜 걸어요. 회복하기 좋은 날이에요."
+    else:
+        tip = "내일은 오늘과 비슷하게 움직여요."
+    return {"date": tmr["날짜"], "weather": tmr.get("날씨") or "", "steps": tmr["걸음 수"], "gap": gap, "tip": tip,
+            "transport": " · ".join(x for x in (transport_summary(tomorrow_events(ctx)),
+                                                 (f"예상 {events_distance_km(tomorrow_events(ctx))}km"
+                                                  if events_distance_km(tomorrow_events(ctx)) is not None else None)) if x) or None}
+
+
+def day_review_card(values: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """저녁 회고 '오늘 하루 표정' 카드 (condition_card와 같은 모양 + tomorrow)"""
+    ctx = values.get("context_data") or {}
+    mood = day_mood(ctx)
+    today_w = next((w for w in ctx.get("weather") or [] if w.get("date") == ctx.get("today")), None)
+    if not mood and not today_w:
+        return None
+    lines = []
+    steps = _today_steps(ctx)
+    if steps is not None:   # 예상 대비 비교는 걸음 수 기준(WALK_STEPS_PER_HOUR)을 삼성 헬스로 보정한 뒤 추가
+        km = today_distance(ctx)
+        lines.append(f"👣 오늘 <b>{steps:,}보</b>" + (f" · 📏 <b>{km}km</b>" if km is not None else ""))
+    sleep = sleep_rows(ctx.get("biometrics") or {})
+    if sleep:
+        t = f"🌙 어젯밤 수면 <b>{sleep[-1]['수면(시간)']}시간</b>"
+        if sleep[-1].get("피로도(1~5)") is not None:
+            t += f" · 피로도 <b>{sleep[-1]['피로도(1~5)']} / 5</b>"
+        lines.append(t)
+    events = ctx.get("calendar_events") or []
+    if events:
+        heavy = sum(1 for e in events if e.get("walking_level") == "많음")
+        lines.append(f"📅 오늘 일정 <b>{len(events)}개</b>" + (f" · 많이 걷는 일정 {heavy}개" if heavy else ""))
+    spent = _spent_today(ctx)
+    if spent:
+        lines.append(f"💳 오늘 지출 <b>{' + '.join(spent)}</b>")
+    meals = _meals_today(ctx)
+    if meals:
+        lines.append(f"🍽️ 오늘 먹은 것: {', '.join(meals)}")
+    return {"mood": mood, "title": DAY_MOOD_TEXT[mood][0] if mood else "오늘 하루",
+            "subtitle": DAY_MOOD_TEXT[mood][1] if mood else "", "lines": lines,
+            "weather": today_w, "tomorrow": tomorrow_preview(ctx)}
+
+
+def today_review_rows(events: List[dict]) -> List[Dict[str, str]]:
+    """오늘 일정 돌아보기 표: 시간·일정·도보량·예상 걸음 수"""
+    rows = []
+    has_move = any(e.get("transport_mode") for e in events or [])
+    has_dist = any(e.get("transport_distance_km") is not None for e in events or [])
+    for e in sorted(events or [], key=lambda x: str(x.get("start_time"))):
+        rate = WALK_STEPS_PER_HOUR.get(e.get("walking_level"), WALK_STEPS_PER_HOUR["보통"] / 2)
+        row = {"시간": f"{e.get('start_time', '')}~{e.get('end_time', '')}", "일정": e.get("title") or "",
+               "도보량": e.get("walking_level") or "모름"}
+        if has_move:
+            row["이동 수단"] = e.get("transport_mode") or ""
+        if has_dist:
+            row["예상 거리"] = f"{e['transport_distance_km']}km" if e.get("transport_distance_km") is not None else ""
+        row["예상 걸음 수"] = f"{int(round(_hours(e) * rate, -2)):,}보"
+        rows.append(row)
+    return rows

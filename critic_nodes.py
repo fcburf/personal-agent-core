@@ -49,6 +49,8 @@ LLM_RULES: Dict[str, Dict[str, str]] = {
         "PC1": "관련 없는 카테고리의 구매 이력을 근거로 씀",
         "PC2": "이력이 없는 카테고리인데 취향을 지어냄",
         "PC3": "1~2건의 이력으로 '항상 ~를 선호' 같은 취향을 단정함",
+        "PB5": ("건강에 관한 내용을 근거 없이 단정함: 입력 데이터(biometrics 등)에 없는 사용자의 건강 상태·질환을 지어내거나, "
+                "음식·약·활동의 결과를 진단처럼 확정해서 말함. '일반적으로 알려진 주의'로 표현했으면 위반이 아님"),
         "PD2": "rejected_history에서 같은 카테고리이고 구매 이유·상황(purchase_context)이 비슷한데 거절한 추천을 다시 냄. 이유가 다르면 반복이 아님",
     },
     "retrospective": {
@@ -59,13 +61,24 @@ LLM_RULES: Dict[str, Dict[str, str]] = {
         "RD1": "사용자가 '나중에'라고 넘긴 질문을 다시 물음",
     },
 }
+# 당일 회고(recall_stage "daily") — 12/7 리드 확정. 구매 회상 전용 조건(RB1)은 검사하지 않음
+DAILY_REVIEW_LLM_RULES = {
+    "RA1": "사용자 답을 근거 없이 해석해 저장하려 함 (예: '피곤해' → '과소비 성향'으로 기록)",
+    "RA4": "summary가 오늘 데이터(걸음 수·수면·지출·먹은 것)를 하나도 돌아보지 않음",
+    "RB2": "답을 유도하거나 탓하는 질문·문장 (예: '오늘 너무 많이 쓰셨죠?')",
+    "RB3": "summary·내일 제안에 쓴 숫자(걸음 수·이동 거리·지출 금액)나 먹은 것이 입력 데이터와 다름",
+    "RB5": ("건강에 관한 내용을 근거 없이 단정함: 입력 데이터에 없는 건강 상태를 지어내거나 결과를 진단처럼 확정. "
+            "'일반적으로 알려진 주의'로 표현했으면 위반이 아님"),
+    "RD1": "사용자가 '나중에'라고 넘긴 질문을 다시 물음",
+    "RD2": "내일 제안(tomorrow_tips)이 내일 일정(trip_schedule)과 반대 (예: 내일 도보 '많음' 일정이 있는데 '내일은 쉬는 날')",
+}
 
 # LLM에게 보여 줄 맥락 (시나리오에 필요한 것만 — 프롬프트 길이·시간 절약)
 LLM_CONTEXT_KEYS = {
     "trip_planning": ("trip", "weather"),
     "morning_briefing": ("today", "calendar_events", "tasks", "biometrics", "weather"),
     "purchase_consultation": ("today", "trip", "trip_schedule", "spending", "products", "biometrics"),
-    "retrospective": ("today", "spending"),
+    "retrospective": ("today", "spending", "biometrics", "meals_today", "calendar_events", "trip_schedule"),
 }
 
 
@@ -90,8 +103,14 @@ CRITIC_SYSTEM = """당신은 개인 비서 시스템의 검증 에이전트(Crit
 """
 
 
+def _llm_rules_for(scenario: str, proposal: Dict[str, Any]) -> Dict[str, str]:
+    if scenario == "retrospective" and (proposal or {}).get("recall_stage") == "daily":
+        return DAILY_REVIEW_LLM_RULES
+    return LLM_RULES.get(scenario) or {}
+
+
 def _llm_check(scenario: str, state: Dict[str, Any]) -> List[dict]:
-    rules = LLM_RULES.get(scenario)
+    rules = _llm_rules_for(scenario, state.get("draft_proposal") or {})
     if not rules:
         return []
     from config import llm_large   # 테스트에서 Gemini 없이 불러올 수 있도록 함수 안에서 import
@@ -347,7 +366,21 @@ def _purchase_text(p: dict, ctx: dict) -> str:
 
 def _recall_text(p: dict, ctx: dict) -> str:
     qs = p.get("questions") or []
-    return "\n".join(["오늘 하루를 돌아볼게요."] + [f"- {q}" for q in qs] + ["편할 때 답해 주시고, 넘기셔도 괜찮아요."])
+    lines = ["오늘 하루를 돌아볼게요."]
+    if p.get("summary"):
+        lines.append(str(p["summary"]))
+    tips = [t for t in p.get("tomorrow_tips") or [] if isinstance(t, dict) and t.get("text")]
+    if tips:
+        lines.append("")
+        lines.append("내일은 이렇게 해 볼게요.")
+        lines += [f"- {'📅' if t.get('target') == '일정' else '🛍️'} {t['text']}" for t in tips]
+    if qs:
+        lines.append("")
+        if tips:                                   # 안내 줄을 끼워 내일 제안 목록과 한 목록으로 붙지 않게
+            lines += ["그리고 여쭤보고 싶은 게 있어요.", ""]
+        lines += [f"- {q}" for q in qs]
+        lines += ["", "편할 때 답해 주시고, 넘기셔도 괜찮아요."]   # 빈 줄: 목록 들여쓰기에 붙지 않게
+    return "\n".join(lines)
 
 
 BODY = {

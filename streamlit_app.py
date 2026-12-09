@@ -23,6 +23,7 @@ DEMO_MESSAGES = [
     ("② 2일 차 아침 브리핑", "오늘 일정 알려줘. 어제 교토에서 많이 걸어서 피곤해."),
     ("③ 2일 차 저녁 구매 상담", "어제 교토에서도 많이 걷고 오늘 유니버설에서도 하루 종일 걸어서 다리가 아파. "
                          "휴족시간을 사려고 하는데 몇 장 정도 사는 게 좋을까? 내일도 많이 걸어야 해?"),
+    ("④ 2일 차 저녁 회고", "오늘 하루 회고하자. 유니버설에서 하루 종일 걸어서 지쳤어."),
 ]
 
 
@@ -91,9 +92,13 @@ def sidebar():
         cur_src = os.getenv("CONTEXT_SOURCE", "live").lower()
         names = list(sources)
         pick = st.radio("맥락 데이터", names, index=list(sources.values()).index(cur_src) if cur_src in sources.values() else 1,
-                        help="시연 데이터: 장면(① 여행 전 / ② 2일 차 아침 / ③ 2일 차 저녁)마다 기준 날짜가 자동으로 바뀝니다. "
+                        help="시연 데이터: 장면(① 여행 전 / ② 2일 차 아침 / ③·④ 2일 차 저녁)마다 기준 날짜가 자동으로 바뀝니다. "
                              "시연·예시 데이터에서는 사이드바에 입력한 여행 정보가 쓰이지 않습니다.")
         os.environ["CONTEXT_SOURCE"] = sources[pick]
+        # 시연 문장 버튼: 기본은 숨김(실제 서비스 화면), 녹화·리허설 때만 켜기. .env SHOW_DEMO_BUTTONS=on 이면 처음부터 켜짐
+        st.toggle("시연 문장 버튼 보이기", key="show_demo_buttons",
+                  value=os.getenv("SHOW_DEMO_BUTTONS", "off").lower() == "on",
+                  help="녹화·리허설용 단축 버튼(①~④)을 채팅창 위에 보여 줍니다. 꺼도 채팅창에 직접 입력하면 똑같이 동작해요.")
         if st.button("새 대화 시작", width="stretch"):
             st.session_state.thread_id = f"ui-{uuid.uuid4().hex[:8]}"
             st.session_state.chat = []
@@ -153,7 +158,7 @@ def decide(decision: dict, label: str):
 # 화면 그리기
 # ---------------------------------------------------------------------
 COLORS = {"충분": "#5B8DEF", "수면 부족": "#E8684A", "오늘 실제": "#E8684A", "일정 기반 예상": "#9DB4E0",
-          "실제": "#E8684A"}
+          "실제": "#E8684A", "오늘": "#E8684A", "오늘(지금까지)": "#E8684A", "지난 기록": "#9DB4E0"}
 
 
 def _bar(rows, x, y, color=None, rule=None, height=200):
@@ -170,6 +175,27 @@ def _bar(rows, x, y, color=None, rule=None, height=200):
     if rule is not None:
         line = alt.Chart(pd.DataFrame([{"v": rule}])).mark_rule(strokeDash=[4, 4], color="#888").encode(y="v:Q")
         chart = chart + line
+    return chart
+
+
+def _activity_chart(rows):
+    """최근 걸음 수(삼성 헬스 실제) 막대 + 막대 위에 이동 거리(km) 글자 — 발표 화면에서 마우스 없이 읽히게"""
+    import altair as alt
+    import pandas as pd
+    df = pd.DataFrame(rows)
+    keys = sorted(set(df["구분"])) if "구분" in df.columns else []
+    enc = {"x": alt.X("날짜:N", sort=None, title=None, axis=alt.Axis(labelAngle=0)),
+           "y": alt.Y("걸음 수:Q", title="걸음 수"), "tooltip": list(rows[0].keys())}
+    if keys:   # 오늘 = 주황, 지난 기록 = 하늘색 (삼성 헬스 7일 + 여행 중)
+        enc["color"] = alt.Color("구분:N", title=None, legend=alt.Legend(orient="top"),
+                                 scale=alt.Scale(domain=keys, range=[COLORS.get(k, "#9DB4E0") for k in keys]))
+    bar = {"size": 36} if len(rows) <= 4 else {}     # 날짜가 많으면(삼성 헬스 7일 + 여행) 자동 폭
+    chart = alt.Chart(df).encode(**enc).mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3,
+                                                 **bar).properties(height=180)
+    if "이동 거리(km)" in df.columns:
+        df["거리 표시"] = df["이동 거리(km)"].map(lambda v: f"{v}km" if pd.notna(v) else "")
+        chart = chart + alt.Chart(df).mark_text(dy=-8, fontSize=12, color="#444").encode(
+            x=alt.X("날짜:N", sort=None), y="걸음 수:Q", text="거리 표시:N")
     return chart
 
 
@@ -194,6 +220,16 @@ def render_card(card: dict):
         f"<div style='font-size:18px;font-weight:700'>{card['title']}</div>"
         f"<div style='color:#555;margin-bottom:4px'>{card.get('subtitle', '')}</div>{lines}</div>"
         f"{weather}</div>", unsafe_allow_html=True)
+    t = card.get("tomorrow")
+    if t:   # 저녁 회고: 오늘을 내일 일정에 반영 (12/6 회의)
+        icon = ui.weather_svg(t["weather"], 40) if t.get("weather") else ""
+        st.markdown(
+            f"<div style='display:flex;align-items:center;gap:12px;padding:10px 14px;border-radius:12px;"
+            f"background:#F4F7FB;margin:-2px 0 10px;color:#2B2B2B;font-size:14px'>{icon}"
+            f"<div><b>내일 미리보기</b> · {t['weather']} · 👣 예상 {t['steps']:,}보 "
+            f"({abs(t['gap']):,}보 {'적음' if t['gap'] < 0 else '많음'})"
+            + (f" · {t['transport']}" if t.get("transport") else "") + "<br>"
+            f"<span style='color:#555'>{t['tip']}</span></div></div>", unsafe_allow_html=True)
 
 
 def render_weather_strip(rows: list):
@@ -218,7 +254,9 @@ def render_evidence(ev: dict, show_metrics: bool = True):
         for col, (label, value, delta) in zip(cols, ev["metrics"]):
             col.metric(label, value, delta, delta_color="off" if delta else "normal")
     charts = ev.get("charts") or []
-    cols = st.columns(2) if len(charts) == 2 else [st.container() for _ in charts]
+    cols = []                                   # 두 개씩 한 줄 (홀수면 마지막은 한 줄 전체)
+    for i in range(0, len(charts), 2):
+        cols += list(st.columns(2)) if i + 1 < len(charts) else [st.container()]
     for col, c in zip(cols, charts):
         with col:
             st.caption(c["title"])
@@ -231,6 +269,8 @@ def render_evidence(ev: dict, show_metrics: bool = True):
                 st.altair_chart(_bar(rows, "날짜", "걸음 수", "구분"), width="stretch")
             elif c["type"] == "hourly":
                 st.altair_chart(_bar(rows, "시각", "걸음 수", "구분", height=180), width="stretch")
+            elif c["type"] == "activity":
+                st.altair_chart(_activity_chart(rows), width="stretch")
             elif c["type"] == "trip":
                 st.altair_chart(_bar(rows, "날짜", "예상 걸음 수", "도보"), width="stretch")
     notes = []
@@ -238,6 +278,8 @@ def render_evidence(ev: dict, show_metrics: bool = True):
         notes.append("점선은 수면 부족 기준(6시간)이에요.")
     if any(r.get("구분") == "일정 기반 예상" for c in charts for r in c["rows"]) or any(c["type"] == "trip" for c in charts):
         notes.append("예상 걸음 수는 일정의 도보량(많음·보통·적음)과 시간으로 계산한 값이에요.")
+    if any(c["type"] == "activity" and "이동 거리(km)" in c["rows"][0] for c in charts):
+        notes.append("막대 위 숫자는 그날 이동 거리예요.")
     if notes:
         st.caption(" ".join(notes))
 
@@ -246,6 +288,8 @@ def render_extras(ex: dict):
     if ex.get("briefing_note"):
         st.info(ex["briefing_note"], icon="🌤️")
     render_card(ex.get("card"))
+    if ex.get("cautions"):      # 구매 상담 주의 안내 (12/6 회의: 구매 판단 + 주의 안내)
+        st.warning("**주의 안내**  \n" + "  \n".join(f"- {t}" for t in ex["cautions"]), icon="⚠️")
     render_weather_strip(ex.get("weather_strip"))
     render_evidence(ex.get("evidence"), show_metrics=not ex.get("card"))
     if ex.get("table"):
@@ -296,7 +340,7 @@ def main():
     _init_session()
     sidebar()
     st.title("🧳 여행 비서 에이전트")
-    st.caption("여행 일정 정리 → 아침 브리핑 → 구매 상담. 모든 제안은 Critic 검토를 거쳐 승인 후에 반영돼요.")
+    st.caption("여행 일정 정리 → 아침 브리핑 → 구매 상담 → 저녁 회고. 모든 제안은 Critic 검토를 거쳐 승인 후에 반영돼요.")
 
     for entry in st.session_state.chat:
         with st.chat_message(entry["role"]):
@@ -306,12 +350,13 @@ def main():
 
     approval_panel()
 
-    st.markdown("**시연 문장**")
-    cols = st.columns(len(DEMO_MESSAGES))
     clicked = None
-    for col, (label, text) in zip(cols, DEMO_MESSAGES):
-        if col.button(label, width="stretch", help=text):
-            clicked = text
+    if st.session_state.get("show_demo_buttons"):
+        st.markdown("**시연 문장**")
+        cols = st.columns(len(DEMO_MESSAGES))
+        for col, (label, text) in zip(cols, DEMO_MESSAGES):
+            if col.button(label, width="stretch", help=text):
+                clicked = text
     typed = st.chat_input("메시지를 입력하세요")
     if clicked or typed:
         send(clicked or typed)

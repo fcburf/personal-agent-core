@@ -153,6 +153,121 @@ def test_condition_card_for_purchase_shows_steps_and_weather():
     assert out["card"]["title"] == "많이 피곤해 보여요" and out["weather_strip"] == []
 
 
+# ---------- 저녁 회고 화면: 오늘 하루 표정 카드 + 걸음 그래프 (12/6 회의) ----------
+def test_day_mood_uses_whole_day_steps_sleep_and_fatigue():
+    ctx = lambda steps, h, f: {"biometrics": {"steps_today": steps,
+                                              "recent": [{"date": "2026-12-07", "sleep_hours": h, "fatigue_level": f}]}}
+    assert ui.day_mood(ctx(24000, 7.5, 2)) == "tired"         # 2만 보 이상
+    assert ui.day_mood(ctx(13000, 5.0, 2)) == "tired"         # 수면 부족 + 1만 2천 보 이상
+    assert ui.day_mood(ctx(8000, 7.5, 2)) == "good"
+    assert ui.day_mood(ctx(15000, 7.0, 3)) == "okay"
+    assert ui.day_mood({}) is None
+    hourly_only = {"biometrics": {"hourly_steps": [{"hour": 9, "steps": 5000}, {"hour": 10, "steps": 3000}]}}
+    assert ui._today_steps(hourly_only) == 8000                # steps_today 없으면 시간대별 합
+
+
+def test_day_review_card_shows_today_and_tomorrow_preview():
+    ctx = dict(DEMO_EV_CTX, spending={"records": [
+        {"item_name": "휴족시간", "price": 598, "currency": "JPY", "purchase_date": "2026-12-07"},
+        {"item_name": "물", "price": 120, "currency": "JPY", "purchase_date": "2026-12-07"},
+        {"item_name": "타코야키", "price": 800, "currency": "JPY", "purchase_date": "2026-12-06"}]},
+        meals_today=[{"time": "12:30", "food": "라멘"}, "말차 아이스크림"])
+    card = ui.day_review_card({"request_type": "retrospective", "context_data": ctx})
+    assert card["mood"] == "tired" and card["title"] == "고생 많은 하루였어요"
+    text = " ".join(card["lines"])
+    assert "24,000보" in text and "5.2시간" in text and "일정 <b>2개</b>" in text
+    assert "718" in text and "800" not in text                  # 오늘 지출만 합침
+    assert "라멘, 말차 아이스크림" in text
+    t = card["tomorrow"]
+    assert t["steps"] == 6500 and t["gap"] == -17500 and "많이 걷는" in t["tip"]   # 내일도 도보 많음 일정
+
+
+def test_retrospective_result_tables_have_card_charts_and_today_table():
+    out = ui.result_tables({"request_type": "retrospective", "context_data": DEMO_EV_CTX, "draft_proposal": {}})
+    assert out["card"]["title"] == "고생 많은 하루였어요" and out["table_title"] == "오늘 일정 돌아보기"
+    assert [c["type"] for c in out["evidence"]["charts"]] == ["hourly", "days"]
+    assert out["table"][0] == {"시간": "09:30~12:30", "일정": "", "도보량": "많음", "예상 걸음 수": "9,000보"}
+    no_tomorrow = dict(DEMO_EV_CTX, trip_schedule=[])            # 여행 마지막 날 등 → 미리보기 없음
+    assert ui.day_review_card({"context_data": no_tomorrow})["tomorrow"] is None
+
+
+def test_demo_retrospective_uses_day2_evening_scene():
+    from helpers import load_graph
+    g = load_graph(name="g_ui_demo_scene")
+    assert g.DEMO_SCENE_BY_REQUEST["retrospective"] == "day2_evening"
+
+
+# ---------- 12/7 리드 확정 필드: transport_mode, meals_today, recent[].steps·distance_km ----------
+FIELDS_CTX = dict(DEMO_EV_CTX,
+    biometrics={"recent": [{"date": "2026-12-06", "sleep_hours": 5.5, "fatigue_level": 4, "steps": 21000, "distance_km": 15.2},
+                           {"date": "2026-12-07", "sleep_hours": 5.2, "fatigue_level": 5, "steps": 24000, "distance_km": 17.46}],
+                "steps_today": 24000, "hourly_steps": [{"hour": 9, "steps": 1234}, {"hour": 10, "steps": 3000}]},
+    calendar_events=[{"id": "a", "title": "USJ", "start_time": "09:30", "end_time": "12:30", "walking_level": "많음",
+                      "transport_mode": "도보"},
+                     {"id": "b", "title": "점심", "start_time": "12:30", "end_time": "13:30", "walking_level": "적음"}],
+    trip_schedule=[{"date": "2026-12-07", "events": []},
+                   {"date": "2026-12-08", "events": [{"start_time": "10:00", "end_time": "12:00", "walking_level": "많음",
+                                                       "transport_mode": "대중교통"},
+                                                      {"start_time": "13:00", "end_time": "14:00", "transport_mode": "도보"},
+                                                      {"start_time": "15:00", "end_time": "16:00"}]}],
+    meals_today=[{"time": "12:30", "food": "라멘", "place": "도톤보리"}, {"time": "15:00", "food": "말차 아이스크림"}])
+
+
+def test_transport_summary_counts_known_modes_and_skips_missing():
+    assert ui.transport_summary(FIELDS_CTX["trip_schedule"][1]["events"]) == "🚶 도보 1 · 🚃 대중교통 1"
+    assert ui.transport_summary([{"walking_level": "많음"}]) is None          # 모르면 칸 없음 → 표시 안 함
+
+
+def test_recent_activity_rows_and_today_distance():
+    rows = ui.recent_activity_rows(FIELDS_CTX["biometrics"], "2026-12-07")
+    assert rows == [{"날짜": "12-06", "걸음 수": 21000, "구분": "지난 기록", "이동 거리(km)": 15.2},
+                    {"날짜": "12-07", "걸음 수": 24000, "구분": "오늘", "이동 거리(km)": 17.5}]
+    morning = ui.evidence({"request_type": "morning_briefing", "context_data": FIELDS_CTX})["charts"][-1]["rows"]
+    assert morning[-1]["구분"] == "오늘(지금까지)"
+    assert ui.today_distance(FIELDS_CTX) == 17.5 and ui.today_distance(DEMO_EV_CTX) is None
+    assert ui.recent_activity_rows(DEMO_EV_CTX["biometrics"]) == []              # steps 없으면 그래프 없음
+
+
+def test_purchase_screen_shows_distance_tomorrow_transport_and_cautions():
+    p = {"cautions": ["두리안을 먹은 날은 술을 피하는 게 좋다고 알려져 있어요.", {"text": "길거리 얼음은 주의하세요."}]}
+    out = ui.result_tables({"request_type": "purchase_consultation", "context_data": FIELDS_CTX, "draft_proposal": p})
+    text = " ".join(out["card"]["lines"])
+    assert "17.5km" in text and "내일 이동: 🚶 도보 1 · 🚃 대중교통 1" in text
+    assert out["cautions"] == ["두리안을 먹은 날은 술을 피하는 게 좋다고 알려져 있어요.", "길거리 얼음은 주의하세요."]
+    assert [c["type"] for c in out["evidence"]["charts"]] == ["days", "hourly", "activity"]
+    assert out["evidence"]["charts"][1]["rows"][0] == {"시각": "09시", "걸음 수": 1234, "구분": "실제"}
+
+
+def test_morning_evidence_adds_recent_activity_chart():
+    ev = ui.evidence({"request_type": "morning_briefing", "context_data": FIELDS_CTX})
+    assert [c["type"] for c in ev["charts"]] == ["sleep", "activity"]
+
+
+def test_review_screen_uses_distance_meal_place_and_transport_column():
+    out = ui.result_tables({"request_type": "retrospective", "context_data": FIELDS_CTX, "draft_proposal": {}})
+    text = " ".join(out["card"]["lines"])
+    assert "24,000보</b> · 📏 <b>17.5km" in text and "라멘(도톤보리), 말차 아이스크림" in text
+    assert out["card"]["tomorrow"]["transport"] == "🚶 도보 1 · 🚃 대중교통 1"
+    assert out["table"][0]["이동 수단"] == "도보" and out["table"][1]["이동 수단"] == ""
+    assert "이동 수단" not in ui.today_review_rows(DEMO_EV_CTX["calendar_events"])[0]   # 하나도 없으면 칸 자체를 안 만듦
+
+
+def test_transport_distance_km_shows_in_table_card_and_tomorrow():
+    import copy
+    ctx = copy.deepcopy(FIELDS_CTX)
+    ctx["calendar_events"][0]["transport_distance_km"] = 2.5
+    for e, km in zip(ctx["trip_schedule"][1]["events"], (6.0, 1.2, None)):
+        if km is not None:
+            e["transport_distance_km"] = km
+    assert ui.events_distance_km(ctx["trip_schedule"][1]["events"]) == 7.2
+    assert ui.events_distance_km([{"title": "x"}]) is None
+    rows = ui.today_review_rows(ctx["calendar_events"])
+    assert rows[0]["예상 거리"] == "2.5km" and rows[1]["예상 거리"] == ""
+    card = ui.condition_card({"request_type": "purchase_consultation", "context_data": ctx})
+    assert "내일 이동: 🚶 도보 1 · 🚃 대중교통 1 · 예상 7.2km" in " ".join(card["lines"])
+    assert ui.tomorrow_preview(ctx)["transport"] == "🚶 도보 1 · 🚃 대중교통 1 · 예상 7.2km"
+
+
 # ---------- streamlit_app (AppTest + 가짜 그래프) ----------
 class _FakeSmall:
     """supervisor의 llm_small 대신: prompt | structured_router 체인에 들어갈 수 있게 Runnable을 돌려줌"""
@@ -175,6 +290,7 @@ def _install_fake_graph(request_type="purchase_consultation"):
 
 
 def _apptest():
+    os.environ["SHOW_DEMO_BUTTONS"] = "on"     # 화면 테스트는 시연 버튼으로 문장을 넣는다 (기본은 숨김)
     try:
         from streamlit.testing.v1 import AppTest
     except ImportError:
@@ -211,6 +327,56 @@ def test_app_send_message_shows_steps_and_approval_then_reject_with_tags():
         assert not any(b.label == "✅ 승인" for b in at.button)           # 거절 후에는 승인 단계 없음
     finally:
         os.environ["CRITIC_MODE"] = "dummy"
+        if saved is not None:
+            sys.modules["graph_core"] = saved
+        else:
+            sys.modules.pop("graph_core", None)
+
+
+def test_app_retrospective_shows_day_review_card():
+    at = _apptest()
+    if at is None:
+        print("  (streamlit 없음 → 건너뜀)")
+        return
+    saved = sys.modules.get("graph_core")
+    try:
+        import streamlit as st
+        st.cache_resource.clear()        # 앞 테스트의 가짜 그래프(구매 상담)가 load_graph 캐시에 남지 않게
+        _install_fake_graph("retrospective")
+        with contextlib.redirect_stdout(io.StringIO()):
+            at.run()
+            next(b for b in at.button if b.label.startswith("④")).click().run()
+        assert not at.exception, at.exception
+        texts = " ".join(m.value for m in at.markdown)
+        assert "오늘 하루를 돌아볼게요" in texts                         # 커뮤니케이터 문구
+        assert "오늘 일정 돌아보기" in texts or at.dataframe              # 표
+        assert any(t in texts for t in ("가뿐한 하루", "알찬 하루", "고생 많은 하루"))   # 하루 표정 카드
+    finally:
+        if saved is not None:
+            sys.modules["graph_core"] = saved
+        else:
+            sys.modules.pop("graph_core", None)
+
+
+def test_demo_buttons_hidden_by_default_and_shown_with_toggle():
+    at = _apptest()
+    if at is None:
+        print("  (streamlit 없음 → 건너뜀)")
+        return
+    os.environ["SHOW_DEMO_BUTTONS"] = "off"
+    saved = sys.modules.get("graph_core")
+    try:
+        _install_fake_graph("retrospective")
+        with contextlib.redirect_stdout(io.StringIO()):
+            at.run()
+        assert not at.exception, at.exception
+        assert not any(b.label.startswith("①") for b in at.button)        # 기본: 채팅창만
+        toggle = next(t for t in at.toggle if t.label == "시연 문장 버튼 보이기")
+        with contextlib.redirect_stdout(io.StringIO()):
+            toggle.set_value(True).run()
+        assert sum(b.label[:1] in "①②③④" for b in at.button) == 4         # 켜면 버튼 4개
+    finally:
+        os.environ["SHOW_DEMO_BUTTONS"] = "on"
         if saved is not None:
             sys.modules["graph_core"] = saved
         else:
