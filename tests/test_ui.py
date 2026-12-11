@@ -233,7 +233,7 @@ def test_purchase_screen_shows_distance_tomorrow_transport_and_cautions():
     out = ui.result_tables({"request_type": "purchase_consultation", "context_data": FIELDS_CTX, "draft_proposal": p})
     text = " ".join(out["card"]["lines"])
     assert "17.5km" in text and "내일 이동: 🚶 도보 1 · 🚃 대중교통 1" in text
-    assert out["cautions"] == ["두리안을 먹은 날은 술을 피하는 게 좋다고 알려져 있어요.", "길거리 얼음은 주의하세요."]
+    assert [c["text"] for c in out["cautions"]] == ["두리안을 먹은 날은 술을 피하는 게 좋다고 알려져 있어요.", "길거리 얼음은 주의하세요."]
     assert [c["type"] for c in out["evidence"]["charts"]] == ["days", "hourly", "activity"]
     assert out["evidence"]["charts"][1]["rows"][0] == {"시각": "09시", "걸음 수": 1234, "구분": "실제"}
 
@@ -293,6 +293,29 @@ def test_activity_title_names_data_source():
     assert ui.activity_title(live).endswith("(삼성 헬스)")
     ev = ui.evidence({"request_type": "morning_briefing", "context_data": dict(FIELDS_CTX, **mixed)})
     assert ev["charts"][-1]["title"].endswith("여행 중: 시연 값)")
+
+
+# ---------- 12/11 구매 에이전트 연결: 주의 안내 근거 분리, advice_only ----------
+def test_caution_items_split_text_and_basis():
+    p = {"cautions": ["두리안을 먹은 날에는 술을 피하는 게 좋다고 알려져 있어요. (근거: 오늘 먹은 것 12:30 두리안)",
+                      "그냥 문장"]}
+    assert ui.caution_items(p) == [{"text": "두리안을 먹은 날에는 술을 피하는 게 좋다고 알려져 있어요.",
+                                    "basis": "오늘 먹은 것 12:30 두리안"},
+                                   {"text": "그냥 문장", "basis": ""}]
+    d = {"cautions": ["x (근거: y)"], "caution_details": [{"signal": "음식", "text": "안내", "basis": "근거"}]}
+    assert ui.caution_items(d) == [{"text": "안내", "basis": "근거"}]        # details가 있으면 우선
+    assert ui.caution_texts(p)[0].endswith("알려져 있어요.")
+    out = ui.result_tables({"request_type": "purchase_consultation", "context_data": {},
+                            "draft_proposal": dict(p, advice_only=True, decision="hold")})
+    assert out["advice_only"] is True and out["cautions"][0]["basis"] == "오늘 먹은 것 12:30 두리안"
+
+
+def test_tomorrow_without_times_is_not_shown_as_zero_steps():
+    import copy
+    ctx = copy.deepcopy(FIELDS_CTX)
+    ctx["trip_schedule"][1]["events"] = [{"title": "도톤보리", "walking_level": "많음"}]     # 시간 없음
+    card = ui.condition_card({"request_type": "purchase_consultation", "context_data": ctx})
+    assert "내일 예상" not in " ".join(card["lines"]) and ui.tomorrow_preview(ctx) is None
 
 
 # ---------- streamlit_app (AppTest + 가짜 그래프) ----------
