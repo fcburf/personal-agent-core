@@ -97,6 +97,15 @@ def test_rule_cautions_cover_heat_rain_and_long_transit():
     assert "기온이 높아요" in texts and "비 예보" in texts and "장거리 이동" in texts
 
 
+def test_same_weather_caution_for_today_and_tomorrow_is_merged_into_one():
+    cautions = pc.rule_cautions(pc.collect_signals(bangkok_afternoon()))      # 오늘 34℃, 내일 32℃ 둘 다 더움
+    hot = [c for c in cautions if "기온이 높아요" in c["text"]]
+    assert len(hot) == 1 and hot[0]["text"].startswith("오늘·내일 낮 기온이 높아요")
+    assert "2026-12-20" in hot[0]["basis"] and "2026-12-21" in hot[0]["basis"]
+    rain = [c for c in cautions if "비 예보" in c["text"]]
+    assert len(rain) == 1 and rain[0]["text"].startswith("내일 비 예보")       # 내일만 소나기
+
+
 def test_rule_cautions_pass_the_critic_health_filter():
     for ctx in (bangkok_afternoon(), osaka_evening()):
         built = pc.build_cautions("", ctx, use_llm=False)
