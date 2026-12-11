@@ -45,7 +45,8 @@ def bangkok_afternoon(today=None, **over):
                 {"id": "b2", "title": "짜뚜짝 시장", "start_time": "15:00", "end_time": "18:00",
                  "walking_level": "많음", "transport_mode": "대중교통"}]},
             {"date": d(1), "events": [
-                {"id": "b3", "title": "아유타야 당일 투어", "start_time": "08:00", "end_time": "17:00",
+                # 160km는 의도한 값: 방콕↔아유타야 왕복(편도 약 80km) 기준. '장거리 이동' 주의 안내가 나오게 하는 장면용
+                {"id": "b3", "title": "아유타야 당일 투어 (왕복)", "start_time": "08:00", "end_time": "17:00",
                  "walking_level": "많음", "transport_mode": "대중교통", "transport_distance_km": 160}]},
             {"date": d(2), "events": [
                 {"id": "b4", "title": "쇼핑몰·공항 이동", "start_time": "10:00", "end_time": "15:00",

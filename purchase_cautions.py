@@ -129,27 +129,36 @@ def rule_cautions(signals: Dict[str, Any]) -> List[Dict[str, str]]:
     transport = signals.get("transport") or {}
     cond = signals.get("condition") or {}
 
+    # 오늘·내일이 같은 종류(비·더위·추위)면 한 문장으로 합친다 ("오늘·내일 낮 기온이 높아요") — 같은 안내 반복 방지
+    kinds: Dict[str, List[tuple]] = {"rain": [], "hot": [], "cold": []}
     for when, label in (("today", "오늘"), ("tomorrow", "내일")):
         w = weather.get(when)
         if not w:
             continue
         condition = str(w.get("condition") or "")
         if any(word in condition.lower() for word in RAIN_WORDS):
-            out.append({"signal": "weather", "text": f"{label} 비 예보가 있어 우산이나 우비를 챙기는 걸 권해요.",
-                        "basis": f"날씨 {w.get('date')}: {_weather_text(w)}"})
+            kinds["rain"].append((label, w))
         tmax, tmin = w.get("temp_max_c"), w.get("temp_min_c")
         if tmax is not None and tmax >= HOT_TEMP_C:
-            out.append({"signal": "weather",
-                        "text": f"{label} 낮 기온이 높아요. 더운 날 야외에서는 일반적으로 물을 자주 마시고 햇빛을 피해 쉬는 것이 권장돼요.",
-                        "basis": f"날씨 {w.get('date')}: {_weather_text(w)}"})
+            kinds["hot"].append((label, w))
         elif tmin is not None and tmin <= COLD_TEMP_C:
-            out.append({"signal": "weather", "text": f"{label} 기온이 낮아 겉옷이나 핫팩을 챙기는 걸 권해요.",
-                        "basis": f"날씨 {w.get('date')}: {_weather_text(w)}"})
+            kinds["cold"].append((label, w))
+    sentences = {
+        "rain": "{days} 비 예보가 있어 우산이나 우비를 챙기는 걸 권해요.",
+        "hot": "{days} 낮 기온이 높아요. 더운 날 야외에서는 일반적으로 물을 자주 마시고 햇빛을 피해 쉬는 것이 권장돼요.",
+        "cold": "{days} 기온이 낮아 겉옷이나 핫팩을 챙기는 걸 권해요.",
+    }
+    for kind in ("rain", "hot", "cold"):
+        hits = kinds[kind]
+        if hits:
+            out.append({"signal": "weather",
+                        "text": sentences[kind].format(days="·".join(label for label, _ in hits)),
+                        "basis": " / ".join(f"날씨 {w.get('date')}: {_weather_text(w)}" for _, w in hits)})
 
     if transport.get("transit_km") and transport["transit_km"] >= LONG_TRANSIT_KM:
         out.append({"signal": "transport",
                     "text": "내일 장거리 이동이 있어요. 멀미가 걱정되면 미리 약사와 상담해 보는 걸 권해요.",
-                    "basis": f"내일({transport.get('date')}) 대중교통·기타 이동 약 {transport['transit_km']}km"})
+                    "basis": f"내일({transport.get('date')}) 대중교통·기타 이동 약 {transport['transit_km']:g}km"})
 
     heavy = transport.get("heavy_walking_titles") or []
     steps, fatigue = cond.get("steps_today"), cond.get("fatigue_level")
@@ -257,7 +266,7 @@ def signal_evidence(signals: Dict[str, Any]) -> List[str]:
     if tr:
         parts = [f"이동 수단 {'·'.join(tr['modes'])}"] if tr.get("modes") else []
         if tr.get("transit_km"):
-            parts.append(f"이동 약 {tr['transit_km']}km")
+            parts.append(f"이동 약 {tr['transit_km']:g}km")
         parts.append(f"도보 '많음' 일정 {len(tr.get('heavy_walking_titles') or [])}개")
         out.append(f"신호[이동] 내일({tr.get('date')}): " + ", ".join(parts))
     if signals.get("meals"):
