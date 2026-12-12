@@ -151,6 +151,12 @@ def _parse_time_to_min(t_str: str) -> int:
         return -1
 
 
+def _min_to_time_str(minutes: int) -> str:
+    h = max(0, min(23, minutes // 60))
+    m = max(0, min(59, minutes % 60))
+    return f"{h:02d}:{m:02d}"
+
+
 def _detect_explicit_rest_request(user_message: str) -> bool:
     """C1/E1/E2 판단용: 사용자가 명시적으로 휴식/연기를 요청했는지 판별 ('피곤해서 조절해줘'는 False)"""
     rest_keywords = ["쉴래", "쉬고 싶", "휴식할래", "미뤄줘", "내일로 미뤄", "연기해줘", "아파서 못", "오늘은 쉴"]
@@ -184,7 +190,6 @@ def _merge_consecutive_same_place_blocks(days: List[TripDayPlan]) -> None:
             prev = merged[-1]
             same_title = prev.title.strip() == cur.title.strip()
             same_loc = bool(prev.location.strip()) and (prev.location.strip() == cur.location.strip())
-            # 제목이 완전히 같거나, 같은 장소의 연속 비휴식 블록이면서 제목이 중복되는 경우 병합
             if prev.task_type != "break" and cur.task_type != "break" and (same_title or (same_loc and (prev.title in cur.title or cur.title in prev.title))):
                 prev.end_time = cur.end_time
                 s_m = _parse_time_to_min(prev.start_time)
@@ -210,7 +215,6 @@ def _validate_trip_plan(
     expected_dates = _get_expected_trip_dates(trip)
     actual_dates = [d.date for d in draft.days]
 
-    # [T1] 여행 기간 밖 날짜 포함 또는 기간 내 날짜 누락 검사
     if expected_dates:
         missing = [d for d in expected_dates if d not in actual_dates]
         extra = [d for d in actual_dates if d not in expected_dates]
@@ -219,7 +223,6 @@ def _validate_trip_plan(
                 f"[T1] 여행 기간({expected_dates[0]}~{expected_dates[-1]})과 생성된 날짜가 일치하지 않습니다. 누락={missing}, 범위외={extra}"
             )
 
-    # [T2] 가고 싶은 곳(wishlist.places) 누락 시 unresolvable_warnings 안내 검사
     wishlist = trip.get("wishlist") or {}
     places = wishlist.get("places") or []
     all_text = " ".join(
@@ -234,7 +237,6 @@ def _validate_trip_plan(
                 f"[T2] 가고 싶은 곳('{place}')이 일정에 포함되지 않았는데 unresolvable_warnings에도 사유가 없습니다."
             )
 
-    # [T6] 도보 '많음' 날이 3일 이상 연속될 때 휴식 블록(break) 필수 검사
     consecutive_heavy = 0
     for day in draft.days:
         if day.walking_level == "많음":
@@ -248,7 +250,6 @@ def _validate_trip_plan(
         else:
             consecutive_heavy = 0
 
-    # 날짜별 시간 겹침(A4), 활동 시간(D4), 동일 장소/제목 연속 중복 검사
     for day in draft.days:
         if not day.schedule_blocks:
             violations.append(f"[T1] {day.date}의 일정 블록(schedule_blocks)이 비어 있습니다.")
@@ -276,15 +277,52 @@ def _validate_trip_plan(
     return violations
 
 
-def _enforce_fixed_events(draft: PlannerDraftOutput, events: List[Dict[str, Any]]) -> None:
-    """LLM이 고정 일정(is_fixed=True)의 시간을 바꿨을 경우 원본 시간 강제 복원(A3 방어) 및 제안 상태 보정(E3)."""
+def _find_free_break_slot(
+    blocks: List[ScheduleBlock],
+    duration: int = 30,
+    active_hours: tuple = (8 * 60, 23 * 60),
+) -> Optional[tuple]:
+    """기존 블록들과 겹치지 않는 빈 시간대(start_min, end_min)를 탐색"""
+    occupied = []
+    for b in blocks:
+        s_m = _parse_time_to_min(b.start_time)
+        e_m = _parse_time_to_min(b.end_time)
+        if s_m >= 0 and e_m > s_m:
+            occupied.append((s_m, e_m))
+    occupied.sort()
+
+    # 선호 시간대(점심 12:00~14:00, 오후 휴식 17:00~19:00) 우선 확인 후 전체 빈 슬롯 탐색
+    preferred_starts = [12 * 60, 12 * 60 + 30, 13 * 60, 17 * 60, 17 * 60 + 30, 18 * 60]
+    for cand_s in preferred_starts:
+        cand_e = cand_s + duration
+        if cand_s >= active_hours[0] and cand_e <= active_hours[1]:
+            if all(cand_e <= o_s or cand_s >= o_e for o_s, o_e in occupied):
+                return (cand_s, cand_e)
+
+    cursor = active_hours[0]
+    for o_s, o_e in occupied:
+        if o_s - cursor >= duration:
+            return (cursor, cursor + duration)
+        cursor = max(cursor, o_e)
+    if active_hours[1] - cursor >= duration:
+        return (cursor, cursor + duration)
+    return None
+
+
+def _enforce_fixed_events(
+    draft: PlannerDraftOutput,
+    events: List[Dict[str, Any]],
+    active_hours: tuple = (8 * 60, 23 * 60),
+) -> None:
+    """
+    1) LLM이 고정 일정(is_fixed=True)의 시간을 바꿨을 경우 원본 시간 강제 복원(A3 방어) 및 제안 상태 보정(E3).
+    2) 복원 과정에서 기존 break 블록이 겹치거나, 총 일정 4시간 이상인데 break 블록이 없으면 자동 배치(D1 방어).
+    """
     fixed_map = {
         str(ev.get("id", "")): ev
         for ev in events
         if ev.get("is_fixed", True)
     }
-    if not fixed_map:
-        return
 
     existing_ids = {b.id for b in draft.schedule_blocks}
 
@@ -339,6 +377,69 @@ def _enforce_fixed_events(draft: PlannerDraftOutput, events: List[Dict[str, Any]
     for c in draft.changed_items:
         if c.id in adjustable_moved_ids:
             c.change_type = "proposed"
+
+    # 4) 고정 일정 시간 복원으로 인해 기존 break 블록이 다른 블록과 겹치게 된 경우 빈 슬롯으로 재배치
+    non_break_blocks = [b for b in draft.schedule_blocks if b.task_type != "break"]
+    break_blocks = [b for b in draft.schedule_blocks if b.task_type == "break"]
+    kept_non_break: List[ScheduleBlock] = []
+    for b in sorted(non_break_blocks, key=lambda x: (0 if x.task_type == "fixed" else 1, _parse_time_to_min(x.start_time))):
+        b_s = _parse_time_to_min(b.start_time)
+        b_e = _parse_time_to_min(b.end_time)
+        # 고정 일정과 겹치는 일반 블록은 중복 충돌(A4) 방지를 위해 제거(LLM 재시도 시 재배치됨)
+        if b.task_type != "fixed" and any(
+            not (b_e <= _parse_time_to_min(k.start_time) or b_s >= _parse_time_to_min(k.end_time))
+            for k in kept_non_break
+        ):
+            continue
+        kept_non_break.append(b)
+
+    valid_breaks: List[ScheduleBlock] = []
+    for br in break_blocks:
+        br_s = _parse_time_to_min(br.start_time)
+        br_e = _parse_time_to_min(br.end_time)
+        dur = max(15, br_e - br_s) if (br_s >= 0 and br_e > br_s) else 30
+        overlaps = any(
+            not (br_e <= _parse_time_to_min(k.start_time) or br_s >= _parse_time_to_min(k.end_time))
+            for k in (kept_non_break + valid_breaks)
+        )
+        if not overlaps and br_s >= active_hours[0] and br_e <= active_hours[1]:
+            valid_breaks.append(br)
+        else:
+            slot = _find_free_break_slot(kept_non_break + valid_breaks, duration=dur, active_hours=active_hours)
+            if slot:
+                br.start_time = _min_to_time_str(slot[0])
+                br.end_time = _min_to_time_str(slot[1])
+                br.duration_minutes = slot[1] - slot[0]
+                br.location = ""
+                valid_breaks.append(br)
+
+    # 5) [D1 방어] 총 작업 시간이 4시간(240분) 이상인데 break 블록이 전혀 없으면 빈 시간대에 식사/휴식 블록 자동 추가
+    total_work_min = sum(
+        (_parse_time_to_min(b.end_time) - _parse_time_to_min(b.start_time))
+        for b in kept_non_break
+        if _parse_time_to_min(b.end_time) > _parse_time_to_min(b.start_time)
+    )
+    if total_work_min >= 240 and not valid_breaks:
+        slot = _find_free_break_slot(kept_non_break, duration=30, active_hours=active_hours)
+        if slot:
+            valid_breaks.append(
+                ScheduleBlock(
+                    id="break_auto_1",
+                    start_time=_min_to_time_str(slot[0]),
+                    end_time=_min_to_time_str(slot[1]),
+                    duration_minutes=slot[1] - slot[0],
+                    title="식사 및 휴식",
+                    task_type="break",
+                    status="added",
+                    location="",
+                    walking_level="적음",
+                )
+            )
+
+    draft.schedule_blocks = sorted(
+        kept_non_break + valid_breaks,
+        key=lambda b: _parse_time_to_min(b.start_time),
+    )
 
 
 def _validate_plan(
@@ -499,7 +600,6 @@ def _run_trip_planning(state: Dict[str, Any], user_message: str, external_feedba
     trip = context_data.get("trip") or {}
     expected_dates = _get_expected_trip_dates(trip)
 
-    # [리뷰 반영 1] 여행 정보(trip)나 기간이 없으면 일정을 생성하지 않고 안내 문구로 종료
     if not trip or not trip.get("destination") or not expected_dates:
         guide_msg = "등록된 여행 정보가 없어 여행 일정을 생성할 수 없습니다. 먼저 여행지, 여행 기간, 가고 싶은 곳을 입력해 주세요."
         print(f" -> [여행 정보 없음] 일정 생성 생략 및 안내 반환: {guide_msg}")
@@ -552,9 +652,7 @@ def _run_trip_planning(state: Dict[str, Any], user_message: str, external_feedba
             messages.append(HumanMessage(content=retry_msg))
 
         draft = llm.invoke(messages)
-        # [리뷰 반영 2] 동일 장소·제목이 연속으로 이어지면 한 블록으로 병합
         _merge_consecutive_same_place_blocks(draft.days)
-        # [T4 보장] heavy_walking_dates는 각 날짜의 walking_level == '많음'과 100% 일치하도록 코드 동기화
         draft.heavy_walking_dates = [d.date for d in draft.days if d.walking_level == "많음"]
         internal_violations = _validate_trip_plan(draft, trip)
 
@@ -585,11 +683,9 @@ def planner_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     critic_result = state.get("critic_result") or {}
     external_feedback = critic_result.get("feedback", "") if critic_verdict == "rework" else ""
 
-    # 1) 여행 전 전체 일정 정리 모드 분기
     if request_type == "trip_planning":
         return _run_trip_planning(state, user_message, external_feedback)
 
-    # 2) 아침 브리핑 및 당일 일정 조정 모드 (기존 로직 + 여행 맥락/도보량 파스 안내 확장)
     print("[일정 플래너] Critic 조건표(A1~E3) 준수 모드: 작업 분류 및 재배치 시작...")
     context_data = state.get("context_data", {})
     condition_score = state.get("condition_score", {"morning": 70, "afternoon": 60, "evening": 50})
@@ -668,7 +764,6 @@ def planner_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
         else:
             print(f" -> [자체 재계획 루프 {attempt}/{PLANNER_MAX_ATTEMPTS}] 위반 {len(internal_violations)}건 감지, 재조정 중: {internal_violations}")
 
-    # 오늘 도보량이 '많음'인데 LLM이 briefing_note에 파스 안내를 빠뜨렸을 경우 안전장치로 보완
     briefing_note = draft.briefing_note or ""
     if has_heavy_walking_today and ("파스" not in briefing_note and "휴족" not in briefing_note):
         briefing_note = (briefing_note + " 오늘 도보량이 많아 파스(또는 휴족시간)가 필요할 수 있습니다.").strip()
