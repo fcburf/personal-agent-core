@@ -753,8 +753,6 @@ def planner_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
             messages.append(HumanMessage(content=retry_msg))
 
         draft = llm.invoke(messages)
-        if attempt == PLANNER_MAX_ATTEMPTS:
-            _enforce_fixed_events(draft, events)
         internal_violations = _validate_plan(draft, events, tasks, today_str, user_requested_rest)
 
         if not internal_violations:
@@ -762,6 +760,9 @@ def planner_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
             break
         else:
             print(f" -> [자체 재계획 루프 {attempt}/{PLANNER_MAX_ATTEMPTS}] 위반 {len(internal_violations)}건 감지, 재조정 중: {internal_violations}")
+
+    # 루프 종료 후 실제 출력 블록에만 조정 불가 고정 일정 원본 시간 및 break 블록 안전 보정
+    _enforce_fixed_events(draft, events)
 
     briefing_note = draft.briefing_note or ""
     if has_heavy_walking_today and ("파스" not in briefing_note and "휴족" not in briefing_note):
