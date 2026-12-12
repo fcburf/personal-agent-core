@@ -18,6 +18,7 @@ from samsung_health_context import merge_samsung_health_biometrics, DEFAULT_FILE
 from weather_service import get_trip_weather
 from task_service import get_tasks_context
 from purchase_nodes import purchase_advisor_node  # 구매 어드바이저 (서경)
+from recall_nodes import recall_interview_node    # 저녁 회고·당일 (서경)
 from critic_nodes import run_critic, build_message  # Critic·커뮤니케이터 문구 (원형)
 from db_init import init_db
 
@@ -50,8 +51,10 @@ SUPERVISOR_PROMPT = """당신은 개인 비서 시스템의 요청 라우터(Sup
    - 예: "오늘 일정 어때?", "피곤한데 스케줄 좀 조절해줘", "오늘 하루 브리핑해줘"
 2. purchase_consultation (구매 상담):
    - 물건 구매 고민, 살까 말까 추천/보류 요청, 이번 주 지출이나 예산 관련
+   - 여행 중 음식·음료·약 섭취 가능 여부나 컨디션·날씨·여행지 기반 주의 안내 질문
    - 예: "키보드 살까 말까?", "이거 사도 괜찮을까?", "지출 점검해줘",
-         "다리가 아픈데 휴족시간 몇 장 사는 게 좋을까? 내일도 많이 걸어야 해?" (일정은 수량 판단 근거일 뿐 → 구매 상담)
+         "다리가 아픈데 휴족시간 몇 장 사는 게 좋을까? 내일도 많이 걸어야 해?" (일정은 수량 판단 근거일 뿐 → 구매 상담),
+         "점심에 두리안 먹었는데 저녁에 맥주 마셔도 돼?" (음식·주의 안내 질문 → 구매 상담)
 3. retrospective (저녁 회고):
    - 오늘 한 일 완료 체크, 과거 구매한 물건에 대한 만족/후회 피드백
    - 예: "오늘 하루 회고하자", "일정 다 끝냈어", "지난주 산 거 써봤는데 별로야"
@@ -62,6 +65,7 @@ SUPERVISOR_PROMPT = """당신은 개인 비서 시스템의 요청 라우터(Sup
 [우선순위 규칙]
 - 살지 말지·몇 개 살지·어떤 제품을 살지 묻는다면, 일정·걸음 수·피로가 함께 언급되어도 'purchase_consultation'입니다.
   (일정 언급이 구매 판단의 근거로 쓰인 경우. 예: "내일도 많이 걸어야 해?"는 수량을 정하기 위한 질문)
+- 여행 중 음식·음료·약 섭취 가능 여부나 건강·날씨 주의 안내 질문도 'general'이 아니라 'purchase_consultation'으로 분류합니다.
 - 일정을 바꿔 달라는 요청이 중심이고 구매는 지나가듯 언급되면 'morning_briefing'을 우선합니다.
 - 여행 '전체' 일정을 짜 달라면 trip_planning, '오늘' 일정이면 morning_briefing입니다.
 """
@@ -362,6 +366,15 @@ def context_collector_node(state: AgentState):
     context = build_dummy_context()
 
     source = os.getenv("CONTEXT_SOURCE", "live").lower()
+    if source == "demo_bangkok":                     # 시연 녹화용 방콕 장면 (서경 purchase_demo_scenes)
+        from purchase_demo_scenes import bangkok_afternoon
+        context = bangkok_afternoon()
+        context["data_sources"] = {k: "demo" for k in
+                                   ("trip", "calendar_events", "trip_schedule", "biometrics", "weather", "tasks", "meals_today")}
+        context["source_errors"] = []
+        print(f" -> [시연 데이터-방콕] 장면={context.get('demo_scene')}, 오늘={context['today']}")
+        return {"context_data": context}
+
     if source == "demo":                             # 시연 녹화용 (지인 님 데모 초안, 장면별 기준 날짜)
         scene = DEMO_SCENE_BY_REQUEST.get(state.get("request_type"), "day2_morning")
         context = build_demo_context(scene)
@@ -411,19 +424,6 @@ def context_collector_node(state: AgentState):
     context["source_errors"] = errors
     return {"context_data": context}
 
-
-def recall_interview_node(state: AgentState):
-    """[임시 더미] TODO(서경): 실제 회상 인터뷰로 교체. 출력 형식은 state.RecallResult"""
-    print("[회상 인터뷰] 과거 구매 만족도 인터뷰 진행 중... (현재 더미)")
-    return {"draft_proposal": {
-        "purchase_id": 1,
-        "recall_stage": "1_week",
-        "questions": ["블루투스 이어폰, 써보니 어떠셨나요?"],
-        "satisfaction": None,
-        "reason_tags": [],
-        "comment": None,
-        "skipped": False,
-    }}
 
 MAX_REWORK = 2  # 플래너 등 역할 에이전트가 다시 도는 최대 횟수 (Critic 검사는 최대 3번)
 SEVERITY_RANK = {"low": 0, "medium": 1, "high": 2, "critical": 3}
@@ -488,7 +488,7 @@ def critic_node(state: AgentState):
 
 def needs_approval(state: AgentState) -> bool:
     """[오케스트레이션] 이번 커뮤니케이터 응답 뒤에 사용자 승인이 필요한가?
-    승인할 제안이 없는 경우: 일반 대화 / 원래 일정 유지(keep_original) / 거절 후 안내"""
+    승인할 제안이 없는 경우: 일반 대화 / 원래 일정 유지(keep_original) / 거절 후 안내 / 주의 안내만(advice_only)"""
     if state.get("request_type") == "general":
         return False
     if state.get("critic_verdict") == "keep_original":
@@ -496,6 +496,8 @@ def needs_approval(state: AgentState) -> bool:
     if is_after_rejection(state):
         return False
     if is_empty_trip_plan(state):
+        return False
+    if (state.get("draft_proposal") or {}).get("advice_only"):
         return False
     return True
 

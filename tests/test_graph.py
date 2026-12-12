@@ -128,6 +128,30 @@ def test_dummy_context_has_agreed_keys():
     assert len(ctx["biometrics"]["recent"]) == 3
 
 
+def test_advice_only_ends_without_approval():
+    st = {"request_type": "purchase_consultation", "critic_verdict": "pass", "user_decision": {},
+          "draft_proposal": {"decision": "hold", "item": "맥주", "advice_only": True,
+                             "cautions": ["두리안과 술을 함께 먹으면 속이 불편할 수 있다고 알려져 있어요."]}}
+    out = quiet(g.communicator_node, st)
+    assert out["awaiting_approval"] is False
+
+
+def test_bangkok_demo_context_collector():
+    import os
+    old = os.environ.get("CONTEXT_SOURCE")
+    os.environ["CONTEXT_SOURCE"] = "demo_bangkok"
+    try:
+        out = quiet(g.context_collector_node, {"request_type": "purchase_consultation"})["context_data"]
+        assert out["trip"]["destination"] == "태국 방콕"
+        assert out["demo_scene"] == "bangkok_day1_afternoon"
+        assert any(p["currency"] == "THB" for p in out["products"])
+    finally:
+        if old is None:
+            os.environ.pop("CONTEXT_SOURCE", None)
+        else:
+            os.environ["CONTEXT_SOURCE"] = old
+
+
 if __name__ == "__main__":
     tests = [(k, v) for k, v in dict(globals()).items() if k.startswith("test_") and callable(v)]
     failed = 0

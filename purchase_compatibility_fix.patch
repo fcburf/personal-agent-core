@@ -1,0 +1,400 @@
+--- /dev/null
++++ b/PURCHASE_REVIEW_RESULTS.json
+@@ -0,0 +1,23 @@
++{
++  "required_checks": [
++    {
++      "test": "tests/test_action_executor.py",
++      "returncode": 0
++    },
++    {
++      "test": "tests/test_critic.py",
++      "returncode": 0
++    },
++    {
++      "test": "tests/test_ui.py",
++      "returncode": 0
++    },
++    {
++      "test": "-m pytest tests/test_purchase_streamlit.py -q",
++      "returncode": 0
++    }
++  ],
++  "full_pytest": "197 passed",
++  "llm": "mocked; external network blocked",
++  "shared_streamlit_app": "unchanged"
++}--- /dev/null
++++ b/README_PURCHASE_REVIEW_FIX.md
+@@ -0,0 +1,33 @@
++# 구매 통합 브랜치 검토 수정
++
++기준: 전달받은 personal-agent-core-feat-purchase-integrated.zip. 팀원의 후보 확장 조건과 THB 고정 환율 대체 정책은 유지했습니다. 이 묶음은 변경 파일만 포함합니다.
++
++## 수정 내용
++
++- 방콕이라는 위치만으로 더위 상품 4개를 강제로 주입하지 않습니다. '코끼리 키링 하나 살까?'는 더위 목록을 사용하지 않고, 실제로 전달된 키링 데이터가 있으면 보존합니다. 데이터가 없으면 그 상품 정보가 없다고 보류하며 더위 용도 확인으로 바꾸지 않습니다.
++- 특정 상품을 집은 평소 요청은 그대로 그 상품만 비교합니다. 예산 초과·거절 시에만 대안 범위를 넓히고, 명시적 용도·단자·보유 조건은 유지합니다. 넓은 요청과 특정 상품 요청의 대안 문구 테스트를 구분했습니다. Critic·커뮤니케이터 본문은 수정하지 않았습니다.
++- 구형 승인 데이터에 환산 총액이 없더라도 가격과 예산이 같은 통화면 원가격×수량으로 정확히 복구하여 저장합니다. 다른 통화의 환산값을 추정해서 기록하지 않습니다. 중복 차감 방지는 유지합니다.
++- recommended만 있고 candidates가 없는 구형/모의 제안도 대표 추천 카드에 표시합니다. 패널이 추천 문구와 반대로 후보 0개라고 표시하지 않도록 수량 안내도 맞췄습니다. 18매 제품에 6매 사진을 빌려 붙이지 않습니다.
++- 팀원의 PURCHASE_FX_LIVE=off 및 조회 실패 시 고정 환율 대체를 유지하고, 해당 값은 '설정/시연 고정 환율'로 표시·저장합니다. 최신 환율로 오인시키지 않습니다.
++- 화면 테스트에서 SHOW_DEMO_BUTTONS=on을 설정하고, 모의 그래프 간 캐시를 격리했습니다. 구매 답변의 강조 스타일을 유지하면서 '결론:' 문구도 보존합니다.
++
++## 검증 결과
++
++| 요청한 검사 | 결과 |
++|---|---|
++| tests/test_action_executor.py | 7/7 passed |
++| tests/test_critic.py | 42/42 passed |
++| tests/test_ui.py | 27/27 passed |
++| tests/test_purchase_streamlit.py | 7 passed |
++
++전체 tests/ pytest: 197 passed. 방콕 키링·넓은/명시적 요청·목적을 벗어난 저가 대안 방지·레거시 추천 카드·고정 환율 표기 회귀 검사를 포함합니다.
++
++검증은 Python으로 같은 검사 파일을 실행했습니다. 테스트 초기화에만 무효한 테스트 키를 넣고 외부 네트워크를 차단하여 실제 Gemini 호출이나 계정 사용이 없도록 했습니다. 실제 Gemini로 ③ 장면을 호출한 결과는 확인하지 않았습니다. 첨부된 저장소에는 실제 인증정보가 없었습니다.
++
++## 보존 범위
++
++streamlit_app.py는 바이트 단위로 동일합니다. graph_core.py, state.py, critic_nodes.py, critic_rules.py, ui_helpers.py, config.py, DB 초기화·일정·캘린더 코드도 변경하지 않았습니다. 개인 설정·DB·상품 데이터·사진은 패치에 포함하지 않았습니다.
++
++수정 소스: purchase_nodes.py, purchase_filter_bridge.py, purchase_destination_data.py, purchase_budget_ledger.py, purchase_view.py, purchase_result_layout.py, purchase_fx_runtime.py, purchase_streamlit.py.
++
++수정 테스트: tests/test_critic.py, tests/test_ui.py, tests/test_purchase_streamlit.py. 새 회귀 검사: tests/test_purchase_scope_regression.py.
+--- a/purchase_budget_ledger.py
++++ b/purchase_budget_ledger.py
+@@ -73,8 +73,20 @@
+         scope=scope_key(ctx)
+         if scope is None:raise ValueError('여행 ID·예산 통화를 확인해야 합니다.')
+         rec=proposal.get('recommended') or {}
++        if rec.get('total_in_trip_currency') is None:
++            # Legacy proposals can omit converted total when price already uses the
++            # trip currency. Recover only exact same-currency arithmetic, never FX.
++            if str(rec.get('currency','')).upper()!=str(trip['currency']).upper():
++                raise ValueError('승인 금액의 예산 통화 환산값이 없습니다. 다시 상담해 주세요.')
++            qty=rec.get('quantity')
++            if isinstance(qty,bool) or not isinstance(qty,int) or qty<1:raise ValueError('구매 수량 확인 필요')
++            rec['total_in_trip_currency']=float(number(rec.get('price'))*qty)
++            rec.setdefault('fx_snapshot',{'status':'same_currency','base':trip['currency'],'quote':trip['currency'],'rate':'1'})
+         amount=number(rec.get('total_in_trip_currency'))
+         if not rec.get('name') or (isinstance(rec.get('quantity'),bool) or not isinstance(rec.get('quantity'),int)) or rec['quantity']<1:raise ValueError('구매 상품·수량 확인 필요')
++        if not (proposal.get('budget_check') or {}).get('currency'):
++            check=dict(proposal.get('budget_check') or {})
++            check['currency']=trip['currency'];proposal['budget_check']=check
+         if (proposal.get('budget_check') or {}).get('currency')!=trip['currency']:raise ValueError('승인 금액의 예산 통화 불일치')
+     init_db()
+     with closing(get_connection()) as conn,conn:
+--- a/purchase_destination_data.py
++++ b/purchase_destination_data.py
+@@ -48,6 +48,14 @@
+     detail=dict(ctx.get('purchase_data_detail') or {})
+     detail.setdefault('personal_history_used',False)
+     detail['ledger_total']=(ctx.get('spending') or {}).get('trip_spent')
++    message=ctx.get('_purchase_request_text')
++    if city=='bangkok' and message is not None:
++        from purchase_candidate_filter import classify_request
++        if not any(str(g).startswith('heat_') for g in classify_request(message)['groups']):
++            ctx['products']=[p for p in ctx.get('products') or []
++                             if not str(p.get('comparison_group','')).startswith('heat_')
++                             and str(p.get('currency','THB')).upper()!='JPY']
++            detail['catalog_scope']='outside_heat_scenario'
+     # Direct API callers may provide their own complete catalog. The app bridge
+     # explicitly opts into destination replacement; do not silently replace fixtures
+     # or upstream product-search results outside that bridge.
+@@ -58,6 +66,20 @@
+         return ctx
+     if city:
+         rows=catalog_for(city)
++        message=ctx.get('_purchase_request_text')
++        if city=='bangkok' and message is not None:
++            from purchase_candidate_filter import classify_request, _compact
++            info=classify_request(message)
++            heat=any(str(g).startswith('heat_') for g in info['groups'])
++            named=any(_compact(p.get('name')) in _compact(message) for p in rows if p.get('name'))
++            if not heat and not named:
++                # Bangkok is a location, not a request for heat products. Keep genuine
++                # supplied non-heat products; never replace a keyring with sunscreen.
++                rows=[p for p in ctx.get('products') or []
++                      if not str(p.get('comparison_group','')).startswith('heat_')
++                      and str(p.get('currency','THB')).upper()!='JPY']
++                detail['catalog_scope']='outside_heat_scenario'
++            else:detail['catalog_scope']='bangkok_heat'
+         detail.update(catalog_products=rows,catalog_destination=city,destination_basis=basis,
+                       rain_catalog_count=5 if city=='japan' else 0,battery_catalog_count=5 if city=='japan' else 0,
+                       personal_history_used=False)
+--- a/purchase_filter_bridge.py
++++ b/purchase_filter_bridge.py
+@@ -15,12 +15,13 @@
+     def filtered_purchase_advisor(state):
+         from purchase_candidate_filter import candidate_pool
+         ctx = deepcopy(state.get('context_data') or {})
++        from state import get_last_user_message
++        message = get_last_user_message(state)
++        ctx['_purchase_request_text']=message
+         from purchase_catalog_data import attach_purchase_catalog
+         ctx = attach_purchase_catalog(ctx,force=True)
+-        from state import get_last_user_message
+-        message = get_last_user_message(state)
+         products = ctx.get('products') or []
+-        ctx['products'] = candidate_pool(message, products)
++        # Do not discard fallback alternatives before the advisor checks price/rejections.
+         financial_state = dict(state, context_data=ctx)
+         result = original(financial_state)
+         # Keep the same financial context available for Critic and image cards.
+--- a/purchase_fx_runtime.py
++++ b/purchase_fx_runtime.py
+@@ -36,3 +36,14 @@
+     if session:
+         return (session.rates.get(f'{base}/{quote}') or getattr(session,'failed_rates',{}).get(f'{base}/{quote}',{})).copy()
+     return {}
++
++
++def record_fixed_rate(base,quote,rate,reason):
++    """Label the existing configured/demo fallback truthfully; never call it live FX."""
++    session=_SESSION.get()
++    if session is None:return
++    value=Decimal(str(rate))
++    if not value.is_finite() or value<=0:raise ValueError('Invalid fixed FX rate')
++    session.rates[f'{base}/{quote}']={'base':base,'quote':quote,'rate':str(value),
++        'status':'configured_fixed','rate_date':None,'source_url':None,'fetched_at_utc':None,
++        'note':'환경변수 또는 기존 시연 환율표의 고정값. 최신 시장환율 아님.','reason':reason}
+--- a/purchase_nodes.py
++++ b/purchase_nodes.py
+@@ -72,6 +72,9 @@
+     a, b = _fx_to_krw(from_cur), _fx_to_krw(to_cur)
+     if not a or not b:
+         return None
++    if "THB" in {from_cur,to_cur}:
++        from purchase_fx_runtime import record_fixed_rate
++        record_fixed_rate(from_cur,to_cur,a/b,'live_disabled' if os.getenv('PURCHASE_FX_LIVE','on').lower()=='off' else 'live_lookup_failed')
+     return amount * a / b
+ 
+ 
+@@ -437,7 +440,9 @@
+ @with_purchase_fx
+ def purchase_advisor_node(state: Dict[str, Any]) -> Dict[str, Any]:
+     print("[구매 어드바이저] 남은 일정·여행 예산 기준으로 구매 상담 초안 작성 중...")
+-    ctx = state.get("context_data") or {}
++    from copy import deepcopy
++    ctx = deepcopy(state.get("context_data") or {})
++    ctx["_purchase_request_text"]=get_last_user_message(state)
+     # Financial enrichment stays inside the purchase node; shared graph/UI are original.
+     financial_context_attached = False
+     if ctx.get("demo_scene") and os.getenv("OSAKA_PURCHASE_V3", "on").lower() == "on":
+@@ -522,10 +527,17 @@
+     # 같은 상황에서 이미 거절 PD2) 같은 상담 범위의 다른 상품까지 넓혀서 대안을 찾는다.
+     # 평소에는 예정 님 필터 그대로(집은 상품만 비교)이고, 이 경우에만 넓힌다.
+     widened_from = None
+-    if candidates and not any(c["selectable"] for c in candidates) and not is_modify:
++    if candidates and not any(c["selectable"] for c in candidates) and not is_modify and all(c.get("within_budget") is False or c.get("previously_rejected") for c in candidates):
+         wider = [p for p in products if str(p.get("id")) in relevant_ids] if relevant_ids else []
+         if not wider:
+             wider = [p for p in products if normalize_category(p.get("category")) == category]
++        from purchase_candidate_filter import classify_request
++        scope=classify_request(user_message)
++        if scope['recognized'] and any(p.get('comparison_group') for p in wider):
++            wider=[p for p in wider if p.get('comparison_group') in scope['groups']]
++        wider=apply_rain_conditions(wider,user_message,ctx)
++        wider=apply_heat_conditions(wider,user_message,ctx)
++        wider=apply_battery_conditions(wider,user_message,ctx)
+         if len(wider) > len(pool):
+             widened_from = [c["name"] for c in candidates]
+             pool = wider
+--- a/purchase_result_layout.py
++++ b/purchase_result_layout.py
+@@ -38,7 +38,7 @@
+         if not text:continue
+         if label=='결론':
+             parts.append('<div style="margin:0 0 4px 0;padding:0;font-size:1.18rem;'
+-                         'font-weight:700;line-height:1.25;">'+_inline(text)+'</div>')
++                         'font-weight:700;line-height:1.25;">결론: '+_inline(text)+'</div>')
+         elif label in ('이유','추천 이유'):
+             parts.append('<div style="'+regular+'"><strong>추천 이유</strong> · '+_inline(text)+'</div>')
+         elif label=='예산':
+--- a/purchase_streamlit.py
++++ b/purchase_streamlit.py
+@@ -35,6 +35,7 @@
+     detail=ctx.get('purchase_data_detail') or {};fx=detail.get('fx')
+     if fx:
+         if not fx.get('ok'):st.warning('환율 조회 실패로 원화 예산 비교를 보류했어요.')
++        elif fx.get('status')=='configured_fixed':st.caption(f"설정/시연 고정 환율: 1 {fx['base']} = {fx['rate']} {fx['quote']} · 최신 시장환율 아님")
+         elif fx.get('source')=='demo_fixture':st.caption('시연용 가상 환율: 1엔 = 9.5원. 실제 결제 환율이 아니에요.')
+         elif fx.get('rate') is not None:st.caption(f"적용 기준환율: 1 {fx.get('base','JPY')} = {fx['rate']} {fx.get('quote','KRW')} · 기준일 {fx.get('rate_date')} (카드 청구액과 다를 수 있어요)")
+     from purchase_view import purchase_evidence
+--- a/purchase_view.py
++++ b/purchase_view.py
+@@ -36,6 +36,10 @@
+             catalog = list(catalog) + local_catalog
+     candidates=proposal.get('candidates') or []
+     recommended=proposal.get('recommended') or {}
++    # Render the approved proposal's representative even for older nodes/fake LLMs
++    # that return recommended without a candidate table. Do not invent an image.
++    if proposal.get('decision')=='recommend' and recommended.get('name') and not any(c.get('name')==recommended['name'] for c in candidates):
++        candidates=[dict(recommended),*candidates]
+     cards=[]
+     for c in candidates:
+         # 상품명이 일치할 때만 사진을 연결해 같은 id를 쓰는 다른 상품과 혼동하지 않는다.
+@@ -70,6 +74,11 @@
+     final_items=proposal.get('final_recommendations')
+     if final_items is None:
+         final_items=[] if proposal.get('decision')=='hold' else selection['items']
++        if proposal.get('decision')=='recommend' and recommended.get('name'):
++            primary=next((row['product'] for row in cards if row['product'].get('name')==recommended['name']),dict(recommended))
++            final_items=[dict(primary,**recommended),*[p for p in final_items if p.get('name')!=recommended['name']]][:2]
++            selection['items']=final_items
++            selection['shortfalls']=[] if len(final_items)>=2 else [{'purpose':'overall','label':'전체 추천','available':len(final_items),'requested':2}]
+     final_names={p.get('name') for p in final_items}
+     final_cards=[]
+     for row in cards:
+--- a/tests/test_critic.py
++++ b/tests/test_critic.py
+@@ -350,7 +350,9 @@
+ 
+ # ---------- 커뮤니케이터 문구 ----------
+ def test_purchase_message_conclusion_reason_alternative():
+-    s = purchase_state()
++    from langchain_core.messages import HumanMessage
++    broad='다리가 피곤해. 케어 용품을 비교해서 추천해줘.'
++    s = purchase_state(advise(messages=[HumanMessage(content=broad)]))
+     with contextlib.redirect_stdout(io.StringIO()):
+         s["critic_result"] = cn.run_critic(s)
+     s["critic_verdict"] = "pass"
+--- /dev/null
++++ b/tests/test_purchase_scope_regression.py
+@@ -0,0 +1,107 @@
++"""Destination is not intent; preserve legacy approved proposal and display consistency."""
++import sys,os
++from pathlib import Path
++sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
++from copy import deepcopy
++from unittest.mock import patch
++from purchase_destination_data import attach_destination_catalog,catalog_for
++from purchase_view import purchase_view_data
++
++
++def test_bangkok_keyring_does_not_inject_heat_catalog():
++    ctx={'trip':{'destination':'방콕','currency':'THB'},'products':catalog_for('bangkok'),
++         '_purchase_request_text':'코끼리 키링 하나 살까?'}
++    out=attach_destination_catalog(ctx,force=True)
++    assert out['products']==[]
++    assert out['purchase_data_detail']['catalog_scope']=='outside_heat_scenario'
++
++
++def test_bangkok_keyring_preserves_supplied_product():
++    keyring={'id':'elephant','name':'코끼리 키링','price':80,'currency':'THB','category':'기념품'}
++    ctx={'trip':{'destination':'방콕','currency':'THB'},'products':[keyring],
++         '_purchase_request_text':'코끼리 키링 하나 살까?'}
++    assert attach_destination_catalog(ctx,force=True)['products']==[keyring]
++
++
++def test_bangkok_heat_still_uses_four_products():
++    out=attach_destination_catalog({'trip':{'destination':'방콕','currency':'THB'},
++        '_purchase_request_text':'너무 더워 땀이 나. 뭘 사면 좋을까?'},force=True)
++    assert len(out['products'])==4
++    assert all(p['comparison_group'].startswith('heat_') for p in out['products'])
++
++
++def test_legacy_recommended_without_candidates_is_not_empty_panel():
++    rec={'name':'휴족시간 18매입','price':932,'currency':'JPY','quantity':1}
++    state={'request_type':'purchase_consultation','context_data':{'products':[]},
++           'draft_proposal':{'decision':'recommend','recommended':rec}}
++    before=deepcopy(state);payload=purchase_view_data(state)
++    assert len(payload['final_cards'])==1
++    assert payload['final_cards'][0]['product']['name']==rec['name']
++    assert state==before
++    # Do not use the 6-sheet photo to illustrate an old 18-sheet item.
++    assert payload['final_cards'][0]['product'].get('image_local_path') is None
++
++
++def test_hold_still_has_no_recommendation_card():
++    state={'request_type':'purchase_consultation','context_data':{},
++           'draft_proposal':{'decision':'hold','recommended':None,'candidates':[]}}
++    assert purchase_view_data(state)['final_cards']==[]
++
++
++def test_fixed_fx_is_labelled_not_live():
++    import types
++    from purchase_fx_runtime import _SESSION,snapshot
++    session=types.SimpleNamespace(rates={})
++    token=_SESSION.set(session)
++    try:
++        from purchase_fx_runtime import record_fixed_rate
++        record_fixed_rate('THB','KRW',40,'live_disabled')
++        fx=snapshot('THB','KRW')
++        assert fx['status']=='configured_fixed' and fx['rate']=='40'
++        assert fx['rate_date'] is None
++    finally:_SESSION.reset(token)
++
++
++def test_direct_supplied_heat_catalog_is_removed_for_keyring():
++    ctx={'trip':{'destination':'방콕','currency':'THB'},'products':catalog_for('bangkok'),
++         '_purchase_request_text':'코끼리 키링 하나 살까?'}
++    assert attach_destination_catalog(ctx)['products']==[]
++
++
++def test_named_and_broad_purchase_have_different_alternatives():
++    from langchain_core.messages import HumanMessage
++    import test_purchase_advisor as pa
++    named=pa.advise()
++    assert {c['name'] for c in named['candidates']}=={'휴족시간 18매입'}
++    broad=pa.advise(messages=[HumanMessage(content='다리 케어 용품을 비교해서 추천해줘')])
++    assert {c['name'] for c in broad['candidates']}=={'휴족시간 18매입','샤론파스 40매입'}
++
++
++def test_legacy_primary_shortfall_matches_display():
++    payload=purchase_view_data({'request_type':'purchase_consultation','context_data':{},
++        'draft_proposal':{'decision':'recommend','recommended':{'name':'휴족시간 18매입','price':932,'currency':'JPY','quantity':1}}})
++    assert payload['selection']['shortfalls'][0]['available']==1
++
++
++def test_actual_node_keyring_cannot_be_heat_recommendation():
++    from langchain_core.messages import HumanMessage
++    import test_purchase_advisor as pa
++    ctx=pa.demo_context()
++    ctx['trip'].update(destination='태국 방콕',currency='THB',budget=20000)
++    ctx['spending']['trip_spent']=3500
++    ctx['products']=catalog_for('bangkok')
++    intent=dict(pa.INTENT,item='코끼리 키링',category='기념품',relevant_product_ids=[],usage_driver='one_time')
++    proposal=pa.advise(ctx,intent=intent,messages=[HumanMessage(content='코끼리 키링 하나 살까?')])
++    assert proposal['candidates']==[]
++    assert proposal['recommended'] is None
++
++
++def test_over_budget_mist_does_not_fall_back_to_unrelated_wipes():
++    from langchain_core.messages import HumanMessage
++    import test_purchase_advisor as pa
++    ctx=pa.demo_context();ctx['trip'].update(destination='방콕',currency='THB',budget=50)
++    ctx['spending']['trip_spent']=0;ctx['products']=catalog_for('bangkok')
++    intent=dict(pa.INTENT,item='쿨링 미스트',relevant_product_ids=[p['id'] for p in ctx['products']],usage_driver='one_time')
++    proposal=pa.advise(ctx,intent=intent,messages=[HumanMessage(content='쿨링 미스트 추천해줘')])
++    assert proposal['decision']=='hold'
++    assert {p['comparison_group'] for p in proposal['candidates']}=={'heat_cooling_mist'}
+--- a/tests/test_purchase_streamlit.py
++++ b/tests/test_purchase_streamlit.py
+@@ -63,7 +63,7 @@
+     import helpers
+     saved_config=sys.modules.get('config');saved_graph=sys.modules.get('graph_core')
+     old_factory=helpers.fake_purchase_module
+-    old_env={k:os.environ.get(k) for k in ['CONTEXT_SOURCE','OSAKA_PURCHASE_V3','OSAKA_FX_MODE','FX_JPY_KRW']}
++    old_env={k:os.environ.get(k) for k in ['CONTEXT_SOURCE','OSAKA_PURCHASE_V3','OSAKA_FX_MODE','FX_JPY_KRW','SHOW_DEMO_BUTTONS']}
+     class Router:
+         def with_structured_output(self,schema):
+             return RunnableLambda(lambda _: schema(request_type='purchase_consultation',reasoning='test'))
+@@ -89,7 +89,7 @@
+     try:
+         g=helpers.load_graph(name='purchase_main_ui_test')
+         sys.modules['graph_core']=g
+-        os.environ.update(CONTEXT_SOURCE='demo',OSAKA_PURCHASE_V3='on',OSAKA_FX_MODE='demo')
++        os.environ.update(CONTEXT_SOURCE='demo',OSAKA_PURCHASE_V3='on',OSAKA_FX_MODE='demo',SHOW_DEMO_BUTTONS='on')
+         import streamlit as st
+         st.cache_resource.clear()
+         at=AppTest.from_file(str(ROOT/'streamlit_app.py'),default_timeout=30).run()
+--- a/tests/test_ui.py
++++ b/tests/test_ui.py
+@@ -280,6 +280,8 @@
+ 
+ 
+ def _install_fake_graph(request_type="purchase_consultation"):
++    import streamlit as st
++    st.cache_resource.clear()  # Each fake graph test needs its own cached app instance.
+     from helpers import load_graph
+     g = load_graph(name=f"g_ui_{request_type}")
+     g.llm_small = _FakeSmall(request_type)          # supervisor가 Gemini 대신 사용

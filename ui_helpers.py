@@ -5,6 +5,7 @@ Streamlit 없이도 테스트할 수 있도록 화면 코드와 분리했다 (te
 - 전후 비교 표: calendar_events(원래) ↔ draft_proposal.schedule_blocks(새 일정)를 id로 맞대기
 - 자세히 보기: Critic 검사 회차별 판정·걸린 조건·재작업 횟수
 """
+import re
 from typing import Any, Dict, List, Optional
 
 NODE_LABELS = {
@@ -103,6 +104,13 @@ def compare_rows(calendar_events: List[dict], schedule_blocks: List[dict]) -> Li
     return rows
 
 
+def kept_rows(calendar_events: List[dict]) -> List[Dict[str, str]]:
+    """재배치안을 쓰지 않을 때(keep_original·제안 없음): 원래 일정을 모두 '유지'로 (12/9 리드 요청)"""
+    return [{"일정": e.get("title") or str(e.get("id")), "원래": _span(e), "새 일정": _span(e), "변경": "유지",
+             "도보": e.get("walking_level") or ""}
+            for e in sorted(calendar_events or [], key=lambda x: str(x.get("start_time")))]
+
+
 def trip_rows(days: List[dict]) -> List[Dict[str, str]]:
     """여행 일정: 날짜별 블록 (원래 일정이 없으므로 전후 비교 대신 날짜별 표)."""
     rows = []
@@ -151,15 +159,21 @@ def result_tables(values: Dict[str, Any]) -> Dict[str, Any]:
                            "weather_strip": weather_strip(values) if req == "trip_planning" else []}
     if req == "morning_briefing":
         out["briefing_note"] = p.get("briefing_note")
-        out["table"] = compare_rows(ctx.get("calendar_events") or [], p.get("schedule_blocks") or [])
-        out["table_title"] = "일정 전후 비교"
+        events = ctx.get("calendar_events") or []
+        if values.get("critic_verdict") == "keep_original" or not p.get("schedule_blocks"):
+            out["table"] = kept_rows(events)          # 재배치안을 쓰지 않음 → '빠짐'이 아니라 '유지'
+            out["table_title"] = "오늘 일정 (원래대로 유지)"
+        else:
+            out["table"] = compare_rows(events, p.get("schedule_blocks") or [])
+            out["table_title"] = "일정 전후 비교"
     elif req == "trip_planning":
         out["table"] = trip_rows(p.get("days") or [])
         out["table_title"] = "여행 전체 일정"
     elif req == "purchase_consultation":
         out["table"] = candidate_rows(p, (ctx.get("trip") or {}).get("currency") or "KRW")
         out["table_title"] = "비교한 상품"
-        out["cautions"] = caution_texts(p)
+        out["cautions"] = caution_items(p)
+        out["advice_only"] = bool(p.get("advice_only"))
     elif req == "retrospective":
         out["table"] = today_review_rows(ctx.get("calendar_events") or [])
         out["table_title"] = "오늘 일정 돌아보기"
@@ -213,6 +227,24 @@ def recent_activity_rows(biometrics: dict, today: Optional[str] = None,
     return rows
 
 
+def activity_title(ctx: dict) -> str:
+    """최근 걸음 수 그래프 제목 — 출처를 구분 (12/9 리드 요청: 여행 중 날짜는 시연 값)
+    여행 전 날짜만 삼성 헬스 실제 기록(sleep_type 'samsung_health')이고 나머지는 시연 값일 수 있다."""
+    src = str((ctx.get("data_sources") or {}).get("biometrics") or "")
+    recent = [r for r in (ctx.get("biometrics") or {}).get("recent") or [] if r.get("steps") is not None]
+    samsung = [r for r in recent if r.get("sleep_type") == "samsung_health"]
+    base = "📈 최근 걸음 수·이동 거리"
+    if samsung and len(samsung) < len(recent):
+        return f"{base} (여행 전: 삼성 헬스 · 여행 중: 시연 값)"
+    if samsung or src == "live" or (ctx.get("data_sources") or {}).get("samsung_health") == "live":
+        return f"{base} (삼성 헬스)"
+    if src.startswith("demo"):
+        return f"{base} (시연 값)"
+    if src.startswith("dummy"):
+        return f"{base} (예시 값)"
+    return base
+
+
 def today_distance(ctx: dict) -> Optional[float]:
     """오늘 이동 거리(km): biometrics.recent 중 오늘 날짜의 distance_km"""
     today = str(ctx.get("today") or "")
@@ -231,12 +263,27 @@ def tomorrow_events(ctx: dict) -> List[dict]:
 
 
 def caution_texts(proposal: dict) -> List[str]:
-    """구매 상담 주의 안내 (draft_proposal.cautions: 문자열 목록 또는 [{"text": ...}])"""
+    """구매 상담 주의 안내 문장만 (draft_proposal.cautions: 문자열 또는 {"text"}). 근거 꼬리 '(근거: …)'는 뗀다"""
+    return [c["text"] for c in caution_items(proposal)]
+
+
+def caution_items(proposal: dict) -> List[Dict[str, str]]:
+    """주의 안내를 [{text, basis}]로 — caution_details가 있으면 그것을, 없으면 cautions 문자열의 '(근거: …)'를 나눠 쓴다
+    (12/11 구매 에이전트: cautions는 '문장 (근거: …)' 문자열, caution_details는 [{signal, text, basis}])"""
+    p = proposal or {}
     out = []
-    for c in (proposal or {}).get("cautions") or []:
+    for d in p.get("caution_details") or []:
+        if isinstance(d, dict) and d.get("text"):
+            out.append({"text": str(d["text"]).strip(), "basis": str(d.get("basis") or "").strip()})
+    if out:
+        return out
+    for c in p.get("cautions") or []:
         t = c.get("text") if isinstance(c, dict) else c
-        if t:
-            out.append(str(t))
+        if not t:
+            continue
+        m = re.match(r"^(.*?)\s*\(근거:\s*(.*)\)\s*$", str(t), re.S)
+        out.append({"text": m.group(1).strip(), "basis": m.group(2).strip()} if m
+                   else {"text": str(t).strip(), "basis": (c.get("basis") or "") if isinstance(c, dict) else ""})
     return out
 
 
@@ -356,12 +403,12 @@ def evidence(values: Dict[str, Any]) -> Dict[str, Any]:
             ev["charts"].append({"type": "energy", "title": "⚡ 오늘 시간대별 컨디션 (높을수록 좋음)", "rows": energy})
         activity = recent_activity_rows(bio, ctx.get("today"), "오늘(지금까지)")
         if activity:
-            ev["charts"].append({"type": "activity", "title": "📈 최근 걸음 수·이동 거리 (삼성 헬스)", "rows": activity})
+            ev["charts"].append({"type": "activity", "title": activity_title(ctx), "rows": activity})
     elif req == "purchase_consultation":
         days = day_steps_rows(ctx)
         if days:
             ev["metrics"].append(("오늘 걸음 수", f"{days[0]['걸음 수']:,}보", None))
-            if len(days) > 1:
+            if len(days) > 1 and days[1]["걸음 수"] > 0:
                 ev["metrics"].append(("내일 예상 걸음 수", f"{days[1]['걸음 수']:,}보",
                                       f"{days[1]['걸음 수'] - days[0]['걸음 수']:+,}보 (오늘 대비)"))
             ev["charts"].append({"type": "days", "title": "👣 오늘과 남은 여행일 걸음 수", "rows": days})
@@ -370,7 +417,7 @@ def evidence(values: Dict[str, Any]) -> Dict[str, Any]:
             ev["charts"].append({"type": "hourly", "title": "🕒 오늘 시간대별 걸음 수", "rows": hourly})
         activity = recent_activity_rows(bio, ctx.get("today"))
         if len(activity) > 1:          # 오늘만 있으면 위 그래프와 같은 내용이라 생략
-            ev["charts"].append({"type": "activity", "title": "📈 최근 걸음 수·이동 거리 (삼성 헬스)", "rows": activity})
+            ev["charts"].append({"type": "activity", "title": activity_title(ctx), "rows": activity})
     elif req == "retrospective":
         days = day_steps_rows(ctx)[:2]                     # 오늘 실제 + 내일 예상
         hourly = hourly_steps_rows(ctx)
@@ -511,7 +558,7 @@ def condition_card(values: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         days = day_steps_rows(ctx)
         if days:
             t = f"👣 오늘 <b>{days[0]['걸음 수']:,}보</b>"
-            if len(days) > 1:
+            if len(days) > 1 and days[1]["걸음 수"] > 0:     # 일정에 시간이 없으면 추정 0 → 표시 안 함
                 gap = days[1]["걸음 수"] - days[0]["걸음 수"]
                 t += f" · 내일 예상 <b>{days[1]['걸음 수']:,}보</b> ({abs(gap):,}보 {'적음' if gap < 0 else '많음'})"
             lines.append(t)
@@ -602,7 +649,7 @@ def _meals_today(ctx: dict) -> List[str]:
 def tomorrow_preview(ctx: dict) -> Optional[Dict[str, Any]]:
     """내일 미리보기: 내일 날씨 + 일정 기반 예상 걸음 수 + 오늘과 비교한 한 줄"""
     days = day_steps_rows(ctx)
-    if len(days) < 2:
+    if len(days) < 2 or days[1]["걸음 수"] <= 0:
         return None
     today, tmr = days[0], days[1]
     gap = tmr["걸음 수"] - today["걸음 수"]

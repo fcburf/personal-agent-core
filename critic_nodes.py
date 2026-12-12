@@ -334,6 +334,20 @@ def _morning_text(p: dict, ctx: dict) -> str:
     return "\n".join(lines)
 
 
+def _advice_text(p: dict) -> str:
+    """주의 안내만 하는 답: 결론 = 첫 번째 주의 안내 (근거는 화면의 주의 안내 상자에서 보여 줌)"""
+    import ui_helpers as ui
+    items = ui.caution_items(p)
+    if not items:
+        return ("지금 데이터로는 따로 주의할 점이 보이지 않아요.\n"
+                "사고 싶은 물건이 생기면 상품 이름과 함께 다시 물어봐 주세요.")
+    lines = [f"결론: {items[0]['text']}"]
+    if len(items) > 1:
+        lines.append(f"그 밖에 알아 두면 좋은 점 {len(items) - 1}가지를 아래에 정리했어요.")
+    lines.append("필요한 물건이 생기면 상품 이름과 함께 다시 물어봐 주세요.")
+    return "\n".join(lines)
+
+
 def _purchase_text(p: dict, ctx: dict) -> str:
     rec = p.get("recommended")
     trip = ctx.get("trip") or {}
@@ -353,6 +367,8 @@ def _purchase_text(p: dict, ctx: dict) -> str:
             lines.append(f"대안: {c.get('name')} ({_money(c.get('price'), c.get('currency'))}, {c.get('unit_count')}매){' — ' + why if why else ''}")
         lines.append("이대로 살까요?")
         return "\n".join(lines)
+    if p.get("advice_only"):      # 구매 요청이 아닌 질문 ("두리안 먹었는데 맥주 마셔도 돼?") — 12/11 구매 에이전트 요청
+        return _advice_text(p)
     lines = ["결론: 지금은 사지 않는 걸 권해요 (보류)."]
     for r in p.get("hold_reasons") or []:
         lines.append(f"이유: {r}")
