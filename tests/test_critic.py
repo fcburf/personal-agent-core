@@ -350,7 +350,9 @@ def test_pas_note_on_heavy_walking_day_is_not_B1():
 
 # ---------- 커뮤니케이터 문구 ----------
 def test_purchase_message_conclusion_reason_alternative():
-    s = purchase_state()
+    from langchain_core.messages import HumanMessage
+    broad='다리가 피곤해. 케어 용품을 비교해서 추천해줘.'
+    s = purchase_state(advise(messages=[HumanMessage(content=broad)]))
     with contextlib.redirect_stdout(io.StringIO()):
         s["critic_result"] = cn.run_critic(s)
     s["critic_verdict"] = "pass"

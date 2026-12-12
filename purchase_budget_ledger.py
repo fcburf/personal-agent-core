@@ -73,8 +73,20 @@ def save_decision(state,user_response='approved'):
         scope=scope_key(ctx)
         if scope is None:raise ValueError('여행 ID·예산 통화를 확인해야 합니다.')
         rec=proposal.get('recommended') or {}
+        if rec.get('total_in_trip_currency') is None:
+            # Legacy proposals can omit converted total when price already uses the
+            # trip currency. Recover only exact same-currency arithmetic, never FX.
+            if str(rec.get('currency','')).upper()!=str(trip['currency']).upper():
+                raise ValueError('승인 금액의 예산 통화 환산값이 없습니다. 다시 상담해 주세요.')
+            qty=rec.get('quantity')
+            if isinstance(qty,bool) or not isinstance(qty,int) or qty<1:raise ValueError('구매 수량 확인 필요')
+            rec['total_in_trip_currency']=float(number(rec.get('price'))*qty)
+            rec.setdefault('fx_snapshot',{'status':'same_currency','base':trip['currency'],'quote':trip['currency'],'rate':'1'})
         amount=number(rec.get('total_in_trip_currency'))
         if not rec.get('name') or (isinstance(rec.get('quantity'),bool) or not isinstance(rec.get('quantity'),int)) or rec['quantity']<1:raise ValueError('구매 상품·수량 확인 필요')
+        if not (proposal.get('budget_check') or {}).get('currency'):
+            check=dict(proposal.get('budget_check') or {})
+            check['currency']=trip['currency'];proposal['budget_check']=check
         if (proposal.get('budget_check') or {}).get('currency')!=trip['currency']:raise ValueError('승인 금액의 예산 통화 불일치')
     init_db()
     with closing(get_connection()) as conn,conn:

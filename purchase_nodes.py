@@ -72,6 +72,9 @@ def convert_currency(amount: float, from_cur: str, to_cur: str) -> Optional[floa
     a, b = _fx_to_krw(from_cur), _fx_to_krw(to_cur)
     if not a or not b:
         return None
+    if "THB" in {from_cur,to_cur}:
+        from purchase_fx_runtime import record_fixed_rate
+        record_fixed_rate(from_cur,to_cur,a/b,'live_disabled' if os.getenv('PURCHASE_FX_LIVE','on').lower()=='off' else 'live_lookup_failed')
     return amount * a / b
 
 
@@ -437,7 +440,9 @@ from purchase_fx_runtime import with_purchase_fx
 @with_purchase_fx
 def purchase_advisor_node(state: Dict[str, Any]) -> Dict[str, Any]:
     print("[구매 어드바이저] 남은 일정·여행 예산 기준으로 구매 상담 초안 작성 중...")
-    ctx = state.get("context_data") or {}
+    from copy import deepcopy
+    ctx = deepcopy(state.get("context_data") or {})
+    ctx["_purchase_request_text"]=get_last_user_message(state)
     # Financial enrichment stays inside the purchase node; shared graph/UI are original.
     financial_context_attached = False
     if ctx.get("demo_scene") and os.getenv("OSAKA_PURCHASE_V3", "on").lower() == "on":
@@ -522,10 +527,17 @@ def purchase_advisor_node(state: Dict[str, Any]) -> Dict[str, Any]:
     # 같은 상황에서 이미 거절 PD2) 같은 상담 범위의 다른 상품까지 넓혀서 대안을 찾는다.
     # 평소에는 예정 님 필터 그대로(집은 상품만 비교)이고, 이 경우에만 넓힌다.
     widened_from = None
-    if candidates and not any(c["selectable"] for c in candidates) and not is_modify:
+    if candidates and not any(c["selectable"] for c in candidates) and not is_modify and all(c.get("within_budget") is False or c.get("previously_rejected") for c in candidates):
         wider = [p for p in products if str(p.get("id")) in relevant_ids] if relevant_ids else []
         if not wider:
             wider = [p for p in products if normalize_category(p.get("category")) == category]
+        from purchase_candidate_filter import classify_request
+        scope=classify_request(user_message)
+        if scope['recognized'] and any(p.get('comparison_group') for p in wider):
+            wider=[p for p in wider if p.get('comparison_group') in scope['groups']]
+        wider=apply_rain_conditions(wider,user_message,ctx)
+        wider=apply_heat_conditions(wider,user_message,ctx)
+        wider=apply_battery_conditions(wider,user_message,ctx)
         if len(wider) > len(pool):
             widened_from = [c["name"] for c in candidates]
             pool = wider

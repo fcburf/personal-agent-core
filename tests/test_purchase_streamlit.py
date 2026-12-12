@@ -63,7 +63,7 @@ def test_main_app_purchase_cards_and_approval_flow():
     import helpers
     saved_config=sys.modules.get('config');saved_graph=sys.modules.get('graph_core')
     old_factory=helpers.fake_purchase_module
-    old_env={k:os.environ.get(k) for k in ['CONTEXT_SOURCE','OSAKA_PURCHASE_V3','OSAKA_FX_MODE','FX_JPY_KRW']}
+    old_env={k:os.environ.get(k) for k in ['CONTEXT_SOURCE','OSAKA_PURCHASE_V3','OSAKA_FX_MODE','FX_JPY_KRW','SHOW_DEMO_BUTTONS']}
     class Router:
         def with_structured_output(self,schema):
             return RunnableLambda(lambda _: schema(request_type='purchase_consultation',reasoning='test'))
@@ -89,7 +89,7 @@ def test_main_app_purchase_cards_and_approval_flow():
     try:
         g=helpers.load_graph(name='purchase_main_ui_test')
         sys.modules['graph_core']=g
-        os.environ.update(CONTEXT_SOURCE='demo',OSAKA_PURCHASE_V3='on',OSAKA_FX_MODE='demo')
+        os.environ.update(CONTEXT_SOURCE='demo',OSAKA_PURCHASE_V3='on',OSAKA_FX_MODE='demo',SHOW_DEMO_BUTTONS='on')
         import streamlit as st
         st.cache_resource.clear()
         at=AppTest.from_file(str(ROOT/'streamlit_app.py'),default_timeout=30).run()

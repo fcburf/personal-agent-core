@@ -48,6 +48,14 @@ def attach_destination_catalog(context, force=False):
     detail=dict(ctx.get('purchase_data_detail') or {})
     detail.setdefault('personal_history_used',False)
     detail['ledger_total']=(ctx.get('spending') or {}).get('trip_spent')
+    message=ctx.get('_purchase_request_text')
+    if city=='bangkok' and message is not None:
+        from purchase_candidate_filter import classify_request
+        if not any(str(g).startswith('heat_') for g in classify_request(message)['groups']):
+            ctx['products']=[p for p in ctx.get('products') or []
+                             if not str(p.get('comparison_group','')).startswith('heat_')
+                             and str(p.get('currency','THB')).upper()!='JPY']
+            detail['catalog_scope']='outside_heat_scenario'
     # Direct API callers may provide their own complete catalog. The app bridge
     # explicitly opts into destination replacement; do not silently replace fixtures
     # or upstream product-search results outside that bridge.
@@ -58,6 +66,20 @@ def attach_destination_catalog(context, force=False):
         return ctx
     if city:
         rows=catalog_for(city)
+        message=ctx.get('_purchase_request_text')
+        if city=='bangkok' and message is not None:
+            from purchase_candidate_filter import classify_request, _compact
+            info=classify_request(message)
+            heat=any(str(g).startswith('heat_') for g in info['groups'])
+            named=any(_compact(p.get('name')) in _compact(message) for p in rows if p.get('name'))
+            if not heat and not named:
+                # Bangkok is a location, not a request for heat products. Keep genuine
+                # supplied non-heat products; never replace a keyring with sunscreen.
+                rows=[p for p in ctx.get('products') or []
+                      if not str(p.get('comparison_group','')).startswith('heat_')
+                      and str(p.get('currency','THB')).upper()!='JPY']
+                detail['catalog_scope']='outside_heat_scenario'
+            else:detail['catalog_scope']='bangkok_heat'
         detail.update(catalog_products=rows,catalog_destination=city,destination_basis=basis,
                       rain_catalog_count=5 if city=='japan' else 0,battery_catalog_count=5 if city=='japan' else 0,
                       personal_history_used=False)

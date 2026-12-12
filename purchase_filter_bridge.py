@@ -15,12 +15,13 @@ def install_purchase_filter():
     def filtered_purchase_advisor(state):
         from purchase_candidate_filter import candidate_pool
         ctx = deepcopy(state.get('context_data') or {})
-        from purchase_catalog_data import attach_purchase_catalog
-        ctx = attach_purchase_catalog(ctx,force=True)
         from state import get_last_user_message
         message = get_last_user_message(state)
+        ctx['_purchase_request_text']=message
+        from purchase_catalog_data import attach_purchase_catalog
+        ctx = attach_purchase_catalog(ctx,force=True)
         products = ctx.get('products') or []
-        ctx['products'] = candidate_pool(message, products)
+        # Do not discard fallback alternatives before the advisor checks price/rejections.
         financial_state = dict(state, context_data=ctx)
         result = original(financial_state)
         # Keep the same financial context available for Critic and image cards.

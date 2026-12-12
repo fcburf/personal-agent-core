@@ -36,3 +36,14 @@ def snapshot(base,quote):
     if session:
         return (session.rates.get(f'{base}/{quote}') or getattr(session,'failed_rates',{}).get(f'{base}/{quote}',{})).copy()
     return {}
+
+
+def record_fixed_rate(base,quote,rate,reason):
+    """Label the existing configured/demo fallback truthfully; never call it live FX."""
+    session=_SESSION.get()
+    if session is None:return
+    value=Decimal(str(rate))
+    if not value.is_finite() or value<=0:raise ValueError('Invalid fixed FX rate')
+    session.rates[f'{base}/{quote}']={'base':base,'quote':quote,'rate':str(value),
+        'status':'configured_fixed','rate_date':None,'source_url':None,'fetched_at_utc':None,
+        'note':'환경변수 또는 기존 시연 환율표의 고정값. 최신 시장환율 아님.','reason':reason}

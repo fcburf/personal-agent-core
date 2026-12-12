@@ -36,6 +36,10 @@ def purchase_view_data(values):
             catalog = list(catalog) + local_catalog
     candidates=proposal.get('candidates') or []
     recommended=proposal.get('recommended') or {}
+    # Render the approved proposal's representative even for older nodes/fake LLMs
+    # that return recommended without a candidate table. Do not invent an image.
+    if proposal.get('decision')=='recommend' and recommended.get('name') and not any(c.get('name')==recommended['name'] for c in candidates):
+        candidates=[dict(recommended),*candidates]
     cards=[]
     for c in candidates:
         # 상품명이 일치할 때만 사진을 연결해 같은 id를 쓰는 다른 상품과 혼동하지 않는다.
@@ -70,6 +74,11 @@ def purchase_view_data(values):
     final_items=proposal.get('final_recommendations')
     if final_items is None:
         final_items=[] if proposal.get('decision')=='hold' else selection['items']
+        if proposal.get('decision')=='recommend' and recommended.get('name'):
+            primary=next((row['product'] for row in cards if row['product'].get('name')==recommended['name']),dict(recommended))
+            final_items=[dict(primary,**recommended),*[p for p in final_items if p.get('name')!=recommended['name']]][:2]
+            selection['items']=final_items
+            selection['shortfalls']=[] if len(final_items)>=2 else [{'purpose':'overall','label':'전체 추천','available':len(final_items),'requested':2}]
     final_names={p.get('name') for p in final_items}
     final_cards=[]
     for row in cards:

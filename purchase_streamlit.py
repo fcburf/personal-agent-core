@@ -35,6 +35,7 @@ def render_purchase_panel(payload,key='purchase'):
     detail=ctx.get('purchase_data_detail') or {};fx=detail.get('fx')
     if fx:
         if not fx.get('ok'):st.warning('환율 조회 실패로 원화 예산 비교를 보류했어요.')
+        elif fx.get('status')=='configured_fixed':st.caption(f"설정/시연 고정 환율: 1 {fx['base']} = {fx['rate']} {fx['quote']} · 최신 시장환율 아님")
         elif fx.get('source')=='demo_fixture':st.caption('시연용 가상 환율: 1엔 = 9.5원. 실제 결제 환율이 아니에요.')
         elif fx.get('rate') is not None:st.caption(f"적용 기준환율: 1 {fx.get('base','JPY')} = {fx['rate']} {fx.get('quote','KRW')} · 기준일 {fx.get('rate_date')} (카드 청구액과 다를 수 있어요)")
     from purchase_view import purchase_evidence

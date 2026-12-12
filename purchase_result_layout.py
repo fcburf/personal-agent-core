@@ -38,7 +38,7 @@ def compact_purchase_html(content):
         if not text:continue
         if label=='결론':
             parts.append('<div style="margin:0 0 4px 0;padding:0;font-size:1.18rem;'
-                         'font-weight:700;line-height:1.25;">'+_inline(text)+'</div>')
+                         'font-weight:700;line-height:1.25;">결론: '+_inline(text)+'</div>')
         elif label in ('이유','추천 이유'):
             parts.append('<div style="'+regular+'"><strong>추천 이유</strong> · '+_inline(text)+'</div>')
         elif label=='예산':
