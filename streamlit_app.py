@@ -14,6 +14,10 @@ import streamlit as st
 from langchain_core.messages import HumanMessage
 
 import ui_helpers as ui
+from dotenv import load_dotenv
+from pathlib import Path
+
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 st.set_page_config(page_title="여행 비서 에이전트", page_icon="🧳", layout="centered")
 
@@ -29,6 +33,8 @@ DEMO_MESSAGES = [
 
 @st.cache_resource(show_spinner="에이전트를 불러오는 중…")
 def load_graph():
+    from purchase_filter_bridge import install_purchase_filter
+    install_purchase_filter()
     import graph_core   # 무거운 import는 한 번만 (Gemini 클라이언트, 그래프 컴파일)
     return graph_core.app
 
@@ -62,7 +68,7 @@ def sidebar():
             hotel = st.text_input("숙소 위치", "난바")
             c3, c4 = st.columns([3, 2])
             budget = c3.number_input("여행 예산", min_value=0, value=800000, step=10000)
-            cur = c4.selectbox("통화", ["KRW", "JPY", "USD"])
+            cur = c4.selectbox("통화", ["KRW", "JPY", "THB", "USD"])
             places = st.text_area("가고 싶은 곳 (쉼표로 구분)", "후시미 이나리 신사, 유니버설 스튜디오 재팬, 도톤보리")
             foods = st.text_input("먹고 싶은 것", "타코야키, 오코노미야키")
             acts = st.text_input("하고 싶은 것", "기념품 쇼핑")
@@ -95,6 +101,15 @@ def sidebar():
                         help="시연 데이터: 장면(① 여행 전 / ② 2일 차 아침 / ③·④ 2일 차 저녁)마다 기준 날짜가 자동으로 바뀝니다. "
                              "시연·예시 데이터에서는 사이드바에 입력한 여행 정보가 쓰이지 않습니다.")
         os.environ["CONTEXT_SOURCE"] = sources[pick]
+        purchase_enabled = st.toggle("사진·상세 구매 데이터 사용", value=os.getenv("OSAKA_PURCHASE_V3", "on").lower() == "on",
+                                     disabled=sources[pick] != "demo",
+                                     help="오사카 예시의 상품 확장을 제어합니다. 일본 15개·방콕 4개는 저장된 여행지에 따라 선택됩니다.")
+        os.environ["OSAKA_PURCHASE_V3"] = "on" if purchase_enabled and sources[pick] == "demo" else "off"
+        fx_mode = st.selectbox("구매 비교 환율", ["demo", "live"],
+                               index=1 if os.getenv("OSAKA_FX_MODE") == "live" else 0,
+                               format_func=lambda x: "시연용 가상 환율" if x == "demo" else "최신 제공 환율 조회",
+                               disabled=not purchase_enabled or sources[pick] != "demo")
+        os.environ["OSAKA_FX_MODE"] = fx_mode
         # 시연 문장 버튼: 기본은 숨김(실제 서비스 화면), 녹화·리허설 때만 켜기. .env SHOW_DEMO_BUTTONS=on 이면 처음부터 켜짐
         st.toggle("시연 문장 버튼 보이기", key="show_demo_buttons",
                   value=os.getenv("SHOW_DEMO_BUTTONS", "off").lower() == "on",
@@ -132,6 +147,9 @@ def run_graph(inp, title: str):
     extras = {"steps": steps, "rounds": rounds, "rework_count": values.get("rework_count", 0)}
     if rounds:   # 새 제안이 나온 실행에서만 표를 붙임 (승인 후 반영 메시지에는 붙이지 않음)
         extras.update(ui.result_tables(values))
+    if rounds and values.get("request_type") == "purchase_consultation":
+        from purchase_view import purchase_view_data
+        extras["purchase_view"] = purchase_view_data(values)
     st.session_state.chat.append({"role": "assistant", "content": values.get("final_response") or "(응답 없음)",
                                   "extras": extras})
 
@@ -302,7 +320,7 @@ def render_evidence(ev: dict, show_metrics: bool = True):
         st.caption(" ".join(notes))
 
 
-def render_extras(ex: dict):
+def render_extras(ex: dict, key="purchase"):
     if ex.get("briefing_note"):
         st.info(ex["briefing_note"], icon="🌤️")
     render_card(ex.get("card"))
@@ -312,6 +330,9 @@ def render_extras(ex: dict):
     if ex.get("table"):
         st.markdown(f"**{ex.get('table_title') or '결과'}**")
         st.dataframe(ex["table"], hide_index=True, width="stretch")
+    if ex.get("purchase_view"):
+        from purchase_streamlit import render_purchase_panel
+        render_purchase_panel(ex["purchase_view"], key)
     if ex.get("steps") or ex.get("rounds"):
         with st.expander("자세히 보기 — 에이전트 진행 과정과 검토 결과"):
             if ex.get("steps"):
@@ -359,11 +380,12 @@ def main():
     st.title("🧳 여행 비서 에이전트")
     st.caption("여행 일정 정리 → 아침 브리핑 → 구매 상담 → 저녁 회고. 모든 제안은 Critic 검토를 거쳐 승인 후에 반영돼요.")
 
-    for entry in st.session_state.chat:
+    for entry_index, entry in enumerate(st.session_state.chat):
         with st.chat_message(entry["role"]):
-            st.markdown(entry["content"].replace("\n", "  \n"))
+            from purchase_result_layout import render_chat_content
+            render_chat_content(entry)
             if entry["role"] == "assistant":
-                render_extras(entry.get("extras") or {})
+                render_extras(entry.get("extras") or {}, key=f"purchase_{st.session_state.thread_id}_{entry_index}")
 
     approval_panel()
 

@@ -44,6 +44,18 @@ def fake_purchase_module():
     return m
 
 
+def fake_recall_module():
+    """서경 님 recall_nodes 대신 쓰는 가짜 모듈 (Gemini 호출 없음). 형식은 state.RecallResult 당일 회고"""
+    m = types.ModuleType("recall_nodes")
+    m.recall_interview_node = lambda s: {"draft_proposal": {
+        "recall_stage": "daily", "summary": "오늘은 24,000보를 걸었어요.",
+        "questions": ["오늘 일정 중 가장 기억에 남는 것은 무엇이었나요?"],
+        "tomorrow_tips": [{"target": "일정", "text": "내일 일정 사이에 쉬는 시간을 넣는 걸 권해요.",
+                           "basis": "내일 도보 '많음' 일정 2개"}],
+        "skipped": False}}
+    return m
+
+
 def load_graph(critic_always_severity=None, name="graph_under_test"):
     """graph_core를 새로 불러와서 반환 (가짜 플래너 사용).
     critic_always_severity="critical"/"high"면 임시 Critic이 항상 그 심각도로 반려하도록 바꾼다."""
@@ -57,12 +69,18 @@ def load_graph(critic_always_severity=None, name="graph_under_test"):
     saved_purchase = sys.modules.get("purchase_nodes")
     sys.modules["planner_nodes"] = fake_planner_module()
     sys.modules["purchase_nodes"] = fake_purchase_module()
+    saved_recall = sys.modules.get("recall_nodes")
+    sys.modules["recall_nodes"] = fake_recall_module()
     try:
         mod = types.ModuleType(name)
         mod.__file__ = str(src_path)
         with contextlib.redirect_stdout(io.StringIO()):
             exec(compile(src, str(src_path), "exec"), mod.__dict__)
     finally:
+        if saved_recall is not None:
+            sys.modules["recall_nodes"] = saved_recall
+        else:
+            sys.modules.pop("recall_nodes", None)
         if saved_purchase is not None:
             sys.modules["purchase_nodes"] = saved_purchase
         else:

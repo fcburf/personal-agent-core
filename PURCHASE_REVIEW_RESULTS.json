@@ -1,0 +1,23 @@
+{
+  "required_checks": [
+    {
+      "test": "tests/test_action_executor.py",
+      "returncode": 0
+    },
+    {
+      "test": "tests/test_critic.py",
+      "returncode": 0
+    },
+    {
+      "test": "tests/test_ui.py",
+      "returncode": 0
+    },
+    {
+      "test": "-m pytest tests/test_purchase_streamlit.py -q",
+      "returncode": 0
+    }
+  ],
+  "full_pytest": "197 passed",
+  "llm": "mocked; external network blocked",
+  "shared_streamlit_app": "unchanged"
+}

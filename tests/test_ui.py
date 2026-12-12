@@ -330,6 +330,8 @@ class _FakeSmall:
 
 
 def _install_fake_graph(request_type="purchase_consultation"):
+    import streamlit as st
+    st.cache_resource.clear()  # Each fake graph test needs its own cached app instance.
     from helpers import load_graph
     g = load_graph(name=f"g_ui_{request_type}")
     g.llm_small = _FakeSmall(request_type)          # supervisor가 Gemini 대신 사용

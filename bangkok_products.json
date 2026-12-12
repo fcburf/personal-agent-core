@@ -1,0 +1,218 @@
+[
+  {
+    "id": "BKK_LOCAL_HEAT_01",
+    "name": "Snake Brand Prickly Heat 쿨링 미스트 Classic 30ml",
+    "price": 89,
+    "currency": "THB",
+    "unit_count": 1,
+    "unit": "개",
+    "content_amount": 30,
+    "content_unit": "ml",
+    "category": "건강·위생",
+    "comparison_group": "heat_cooling_mist",
+    "scenario_id": "bangkok_outdoor_heat",
+    "destination": "Bangkok",
+    "origin": "Thailand",
+    "origin_source_url": "https://www.watsons.co.th/en/snake-prickly-heat-cooling-mist-classic-30-ml./p/BP_288357",
+    "source_url": "https://www.watsons.co.th/en/snake-prickly-heat-cooling-mist-classic-30-ml./p/BP_288357",
+    "image_local_path": "images/BKK_LOCAL_HEAT_01.jpg",
+    "image_url": "https://snakebrand.co.uk/cdn/shop/files/Snake_Brand_Cooling_Mist_Spray_Classic.png?v=1741407651&width=1024",
+    "image_source_url": "https://snakebrand.co.uk/cdn/shop/files/Snake_Brand_Cooling_Mist_Spray_Classic.png?v=1741407651&width=1024",
+    "image_scope": "동일 명칭·용량의 상품 이미지. 타 판매처 패키지 사진으로 현지 진열 패키지와 다를 수 있음",
+    "checked_on": "2026-12-09",
+    "price_kind": "displayed_price",
+    "member_price": null,
+    "member_price_applied": false,
+    "regular_price": null,
+    "local_stock": "not_verified",
+    "recommend_when": [
+      "더운 야외 이동에서 휴대용 바디 청량 제품을 원할 때"
+    ],
+    "confirmation_checks": [
+      "기존 제품 보유·향과 성분 선호·제품 라벨의 사용 부위"
+    ],
+    "exclude_when": [
+      "자외선 차단이나 수분 보충을 대신하지 않음"
+    ],
+    "localization_reason": "태국 현지 판매 페이지에서 원산지 Thailand 확인; 더운 야외 관광의 바디 케어·햇빛 차단 목적",
+    "notes": [
+      "태국 한정 상품이라는 뜻은 아님",
+      "제품의 청량감은 열질환 치료나 수분 보충을 뜻하지 않음"
+    ],
+    "source": "source_snapshot",
+    "power_type": "none",
+    "reusable": false,
+    "purchase_quantity_mode": "one_package",
+    "brand": "Snake Brand",
+    "purchase_url": "https://www.watsons.co.th/en/snake-prickly-heat-cooling-mist-classic-30-ml./p/BP_288357",
+    "product_info_url": "https://www.watsons.co.th/en/snake-prickly-heat-cooling-mist-classic-30-ml./p/BP_288357",
+    "is_medicine": false,
+    "facts": [
+      "태국 현지 판매 페이지에서 원산지 Thailand 확인; 더운 야외 관광의 바디 케어·햇빛 차단 목적",
+      "태국 한정 상품이라는 뜻은 아님",
+      "제품의 청량감은 열질환 치료나 수분 보충을 뜻하지 않음"
+    ],
+    "do_not_recommend_when": [
+      "자외선 차단이나 수분 보충을 대신하지 않음"
+    ]
+  },
+  {
+    "id": "BKK_LOCAL_HEAT_03",
+    "name": "SRICHAND Sunlution 선크림 SPF50+ PA++++ 40ml",
+    "price": 149,
+    "currency": "THB",
+    "unit_count": 1,
+    "unit": "개",
+    "content_amount": 40,
+    "content_unit": "ml",
+    "category": "뷰티",
+    "comparison_group": "heat_sunscreen",
+    "scenario_id": "bangkok_outdoor_heat",
+    "destination": "Bangkok",
+    "origin": "Thailand",
+    "origin_source_url": "https://www.watsons.co.th/en/srichand-srichand-sunlution-skin-whitening-sunscreen-spf50-pa-40ml./p/BP_303323",
+    "source_url": "https://www.watsons.co.th/en/srichand-srichand-sunlution-skin-whitening-sunscreen-spf50-pa-40ml./p/BP_303323",
+    "image_local_path": "images/BKK_LOCAL_HEAT_03.jpg",
+    "image_url": "https://image-supplierportal.watsons.co.th/wtcth/303323/4dc97e2c-d3ed-4ccc-bab8-0900fde643fa.jpg",
+    "image_source_url": "https://image-supplierportal.watsons.co.th/wtcth/303323/4dc97e2c-d3ed-4ccc-bab8-0900fde643fa.jpg",
+    "image_scope": "판매 페이지에 연결된 공급사 제품 안내 이미지",
+    "checked_on": "2026-12-09",
+    "price_kind": "displayed_discount_price",
+    "member_price": null,
+    "member_price_applied": false,
+    "regular_price": 299,
+    "local_stock": "not_verified",
+    "recommend_when": [
+      "남은 야외 일정에 얼굴 자외선 차단이 필요하고 선크림이 없거나 부족할 때"
+    ],
+    "confirmation_checks": [
+      "기존 선크림·피부와 성분 적합성·라벨 사용법"
+    ],
+    "exclude_when": [
+      "체온을 낮추는 제품이나 음용수 대체품으로 추천하지 않음"
+    ],
+    "localization_reason": "태국 현지 판매 페이지에서 원산지 Thailand 확인; 더운 야외 관광의 바디 케어·햇빛 차단 목적",
+    "notes": [
+      "태국 한정 상품이라는 뜻은 아님",
+      "제품의 청량감은 열질환 치료나 수분 보충을 뜻하지 않음"
+    ],
+    "source": "source_snapshot",
+    "power_type": "none",
+    "reusable": false,
+    "purchase_quantity_mode": "one_package",
+    "brand": "SRICHAND",
+    "purchase_url": "https://www.watsons.co.th/en/srichand-srichand-sunlution-skin-whitening-sunscreen-spf50-pa-40ml./p/BP_303323",
+    "product_info_url": "https://www.watsons.co.th/en/srichand-srichand-sunlution-skin-whitening-sunscreen-spf50-pa-40ml./p/BP_303323",
+    "is_medicine": false,
+    "facts": [
+      "태국 현지 판매 페이지에서 원산지 Thailand 확인; 더운 야외 관광의 바디 케어·햇빛 차단 목적",
+      "태국 한정 상품이라는 뜻은 아님",
+      "제품의 청량감은 열질환 치료나 수분 보충을 뜻하지 않음"
+    ],
+    "do_not_recommend_when": [
+      "체온을 낮추는 제품이나 음용수 대체품으로 추천하지 않음"
+    ]
+  },
+  {
+    "id": "BKK_LOCAL_HEAT_04",
+    "name": "Babi Mild Organic 휴대용 물티슈 20매",
+    "price": 39,
+    "currency": "THB",
+    "unit_count": 20,
+    "unit": "매",
+    "content_amount": 20,
+    "content_unit": "매",
+    "category": "건강·위생",
+    "comparison_group": "heat_wipes",
+    "scenario_id": "bangkok_outdoor_heat",
+    "destination": "Bangkok",
+    "origin": "Thailand",
+    "source_url": "https://www.watsons.co.th/en/babimild-babi-mild-baby-wipes-organic-20-s/p/BP_322789",
+    "image_local_path": "images/BKK_LOCAL_HEAT_04.jpg",
+    "image_url": "https://www.babimild.com/images/stories/flexicontent/item_1511_field_20/l_thumb-wipes.jpg",
+    "image_source_url": "https://www.babimild.com/images/stories/flexicontent/item_1511_field_20/l_thumb-wipes.jpg",
+    "checked_on": "2026-12-09",
+    "price_kind": "displayed_price_per_pack",
+    "local_stock": "not_verified",
+    "recommend_when": [
+      "땀과 가벼운 오염을 닦고 싶은데 씻을 곳이나 기존 물티슈가 없을 때"
+    ],
+    "exclude_when": [
+      "냉각·살균·자외선 차단 제품으로 취급하지 않음"
+    ],
+    "confirmation_checks": [
+      "피부·향 성분 적합성, 사용 후 쓰레기 처리, 기존 물티슈"
+    ],
+    "notes": [
+      "현지 판매 상품이며 태국 한정·태국 기업 소유를 의미하지 않음"
+    ],
+    "pack_count": 1,
+    "price_basis": "20매 1팩",
+    "promotion_note": "페이지에 2개 장바구니 추가 시 1+1 조건 표시. 자동 할인·수량 적용하지 않음",
+    "source": "source_snapshot",
+    "power_type": "none",
+    "reusable": false,
+    "purchase_quantity_mode": "one_package",
+    "brand": "Babi Mild",
+    "purchase_url": "https://www.watsons.co.th/en/babimild-babi-mild-baby-wipes-organic-20-s/p/BP_322789",
+    "product_info_url": "https://www.watsons.co.th/en/babimild-babi-mild-baby-wipes-organic-20-s/p/BP_322789",
+    "is_medicine": false,
+    "facts": [
+      "태국 현지 판매 상품",
+      "현지 판매 상품이며 태국 한정·태국 기업 소유를 의미하지 않음"
+    ],
+    "do_not_recommend_when": [
+      "냉각·살균·자외선 차단 제품으로 취급하지 않음"
+    ]
+  },
+  {
+    "id": "BKK_LOCAL_HEAT_05",
+    "name": "Namthip 생수 550ml",
+    "price": 7,
+    "currency": "THB",
+    "unit_count": 1,
+    "unit": "병",
+    "content_amount": 550,
+    "content_unit": "ml",
+    "category": "식품",
+    "comparison_group": "heat_water",
+    "scenario_id": "bangkok_outdoor_heat",
+    "destination": "Bangkok",
+    "origin": "not_separately_verified",
+    "source_url": "https://www.bigc.co.th/en/product/namthip-drinkingwater-550-ml-8851959139714.2859",
+    "image_local_path": "images/BKK_LOCAL_HEAT_05.jpg",
+    "image_url": "https://pim-cdn0.ofm.co.th/products/original/0098307.jpg?v=20260124",
+    "image_source_url": "https://pim-cdn0.ofm.co.th/products/original/0098307.jpg?v=20260124",
+    "checked_on": "2026-12-09",
+    "price_kind": "displayed_price_per_bottle",
+    "local_stock": "not_verified",
+    "recommend_when": [
+      "더운 야외 이동 중 마실 물이 없거나 부족할 때"
+    ],
+    "exclude_when": [
+      "이미 마실 물이 충분하면 추가 구매 우선도 낮음. 의학적 치료용 제품 아님"
+    ],
+    "confirmation_checks": [
+      "보유 식수·물 보충 장소·추가 550ml 휴대 부담"
+    ],
+    "notes": [
+      "현지 판매 상품이며 태국 한정·태국 기업 소유를 의미하지 않음"
+    ],
+    "localization_reason": "태국 현지 유통 생수 브랜드·태국 Big C 판매 제품. 생산국은 별도 확정하지 않음",
+    "source": "source_snapshot",
+    "power_type": "none",
+    "reusable": false,
+    "purchase_quantity_mode": "one_package",
+    "brand": "Namthip",
+    "purchase_url": "https://www.bigc.co.th/en/product/namthip-drinkingwater-550-ml-8851959139714.2859",
+    "product_info_url": "https://www.bigc.co.th/en/product/namthip-drinkingwater-550-ml-8851959139714.2859",
+    "is_medicine": false,
+    "facts": [
+      "태국 현지 유통 생수 브랜드·태국 Big C 판매 제품. 생산국은 별도 확정하지 않음",
+      "현지 판매 상품이며 태국 한정·태국 기업 소유를 의미하지 않음"
+    ],
+    "do_not_recommend_when": [
+      "이미 마실 물이 충분하면 추가 구매 우선도 낮음. 의학적 치료용 제품 아님"
+    ]
+  }
+]
