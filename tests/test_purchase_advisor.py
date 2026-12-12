@@ -5,12 +5,14 @@
 """
 import contextlib
 import io
+import os
 import sys
 import tempfile
 import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+os.environ["PURCHASE_FX_LIVE"] = "off"   # 테스트는 네트워크 없이: 실시간 환율 조회 대신 고정 환율표 사용
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -163,7 +165,16 @@ def test_over_budget_candidate_is_never_recommended():
     ctx = demo_context(spending={"records": [], "trip_spent": 790000, "data_quality": "ok"})   # 남은 예산 10,000원
     p = advise(ctx, choice={**CHOICE, "chosen_id": "B"})                                       # LLM이 비싼 B를 골라도
     assert p["recommended"]["name"] == "휴족시간 18매입"                                         # 8,854원 → 예산 안
-    assert next(c for c in p["candidates"] if c["id"] == "B")["within_budget"] is False
+    # B(샤론파스 11,210원)는 후보에 있으면 예산 초과로 표시되고, 사용자가 휴족시간만 집어서 후보에 없어도 된다
+    assert all(c["within_budget"] is False for c in p["candidates"] if c["id"] == "B")
+
+
+def test_named_product_over_budget_widens_to_cheaper_alternative():
+    ctx = demo_context(spending={"records": [], "trip_spent": 790000, "data_quality": "ok"},   # 남은 예산 10,000원
+                       products=[{"id": "A", "name": "휴족시간 54매입", "price": 2500, "currency": "JPY", "unit_count": 54},
+                                 {"id": "B", "name": "샤론파스 40매입", "price": 600, "currency": "JPY", "unit_count": 40}])
+    p = advise(ctx)                                                                            # 휴족시간 23,750원 → 예산 초과
+    assert p["decision"] == "recommend" and p["recommended"]["name"] == "샤론파스 40매입"
 
 
 def test_all_over_budget_means_hold():
