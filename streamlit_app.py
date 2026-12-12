@@ -30,6 +30,12 @@ DEMO_MESSAGES = [
     ("④ 2일 차 저녁 회고", "오늘 하루 회고하자. 유니버설에서 하루 종일 걸어서 지쳤어."),
 ]
 
+# 서경 purchase_demo_scenes.py의 방콕 시연 문장 (사이드바에서 '시연 데이터 (방콕 오후 데모)' 선택 시 표시)
+BANGKOK_DEMO_MESSAGES = [
+    ("⑤ 방콕 선크림 구매", "방콕에서 너무 더운데 오후에도 야외 일정이 있어. 선크림 살까?"),
+    ("⑥ 방콕 음식·주의 안내", "점심에 두리안 먹었는데 저녁에 맥주 마셔도 돼?"),
+]
+
 
 @st.cache_resource(show_spinner="에이전트를 불러오는 중…")
 def load_graph():
@@ -93,22 +99,23 @@ def sidebar():
         llm_on = st.toggle("Critic Gemini 해석 검사", value=os.getenv("CRITIC_LLM", "on").lower() != "off",
                            help="끄면 코드 검사만 합니다 (더 빠름).")
         os.environ["CRITIC_LLM"] = "on" if llm_on else "off"
-        sources = {"시연 데이터 (오사카·교토 데모 초안)": "demo", "실제 데이터 (캘린더·DB·날씨)": "live",
-                   "예시 데이터 (테스트용)": "dummy"}
+        sources = {"시연 데이터 (오사카·교토 데모 초안)": "demo", "시연 데이터 (방콕 오후 데모)": "demo_bangkok",
+                   "실제 데이터 (캘린더·DB·날씨)": "live", "예시 데이터 (테스트용)": "dummy"}
         cur_src = os.getenv("CONTEXT_SOURCE", "live").lower()
         names = list(sources)
-        pick = st.radio("맥락 데이터", names, index=list(sources.values()).index(cur_src) if cur_src in sources.values() else 1,
-                        help="시연 데이터: 장면(① 여행 전 / ② 2일 차 아침 / ③·④ 2일 차 저녁)마다 기준 날짜가 자동으로 바뀝니다. "
-                             "시연·예시 데이터에서는 사이드바에 입력한 여행 정보가 쓰이지 않습니다.")
+        pick = st.radio("맥락 데이터", names, index=list(sources.values()).index(cur_src) if cur_src in sources.values() else 2,
+                        help="시연 데이터(오사카): 장면(①~④)마다 기준 날짜가 자동으로 바뀝니다. "
+                             "시연 데이터(방콕): 방콕 1일 차 오후(더위·두리안·THB 상품)로 전환됩니다.")
         os.environ["CONTEXT_SOURCE"] = sources[pick]
+        is_demo_src = sources[pick] in ("demo", "demo_bangkok")
         purchase_enabled = st.toggle("사진·상세 구매 데이터 사용", value=os.getenv("OSAKA_PURCHASE_V3", "on").lower() == "on",
-                                     disabled=sources[pick] != "demo",
+                                     disabled=not is_demo_src,
                                      help="오사카 예시의 상품 확장을 제어합니다. 일본 15개·방콕 4개는 저장된 여행지에 따라 선택됩니다.")
-        os.environ["OSAKA_PURCHASE_V3"] = "on" if purchase_enabled and sources[pick] == "demo" else "off"
+        os.environ["OSAKA_PURCHASE_V3"] = "on" if purchase_enabled and is_demo_src else "off"
         fx_mode = st.selectbox("구매 비교 환율", ["demo", "live"],
                                index=1 if os.getenv("OSAKA_FX_MODE") == "live" else 0,
                                format_func=lambda x: "시연용 가상 환율" if x == "demo" else "최신 제공 환율 조회",
-                               disabled=not purchase_enabled or sources[pick] != "demo")
+                               disabled=not purchase_enabled or not is_demo_src)
         os.environ["OSAKA_FX_MODE"] = fx_mode
         # 시연 문장 버튼: 기본은 숨김(실제 서비스 화면), 녹화·리허설 때만 켜기. .env SHOW_DEMO_BUTTONS=on 이면 처음부터 켜짐
         st.toggle("시연 문장 버튼 보이기", key="show_demo_buttons",
@@ -392,8 +399,9 @@ def main():
     clicked = None
     if st.session_state.get("show_demo_buttons"):
         st.markdown("**시연 문장**")
-        cols = st.columns(len(DEMO_MESSAGES))
-        for col, (label, text) in zip(cols, DEMO_MESSAGES):
+        buttons = BANGKOK_DEMO_MESSAGES if os.getenv("CONTEXT_SOURCE", "").lower() == "demo_bangkok" else DEMO_MESSAGES
+        cols = st.columns(len(buttons))
+        for col, (label, text) in zip(cols, buttons):
             if col.button(label, width="stretch", help=text):
                 clicked = text
     typed = st.chat_input("메시지를 입력하세요")

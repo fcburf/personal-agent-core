@@ -20,7 +20,7 @@ class _FakeLLM:
     def invoke(self, messages):
         self.calls += 1
         self.last_prompt = "\n".join(str(m.content) for m in messages)
-        return EMPTY
+        return EMPTY.model_copy(deep=True)
 
 
 def _run_planner(state):
