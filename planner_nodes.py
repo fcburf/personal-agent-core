@@ -276,6 +276,71 @@ def _validate_trip_plan(
     return violations
 
 
+def _enforce_fixed_events(draft: PlannerDraftOutput, events: List[Dict[str, Any]]) -> None:
+    """LLM이 고정 일정(is_fixed=True)의 시간을 바꿨을 경우 원본 시간 강제 복원(A3 방어) 및 제안 상태 보정(E3)."""
+    fixed_map = {
+        str(ev.get("id", "")): ev
+        for ev in events
+        if ev.get("is_fixed", True)
+    }
+    if not fixed_map:
+        return
+
+    existing_ids = {b.id for b in draft.schedule_blocks}
+
+    # 1) 누락된 고정 일정이 있으면 원본 그대로 복구
+    for ev_id, ev in fixed_map.items():
+        if ev_id not in existing_ids:
+            s_m = _parse_time_to_min(ev.get("start_time", "09:00"))
+            e_m = _parse_time_to_min(ev.get("end_time", "10:00"))
+            dur = max(15, e_m - s_m) if (s_m >= 0 and e_m > s_m) else 60
+            draft.schedule_blocks.append(
+                ScheduleBlock(
+                    id=ev_id,
+                    start_time=ev.get("start_time", "09:00"),
+                    end_time=ev.get("end_time", "10:00"),
+                    duration_minutes=dur,
+                    title=ev.get("title", ev_id),
+                    task_type="fixed",
+                    status="kept",
+                    location=ev.get("location", ""),
+                    walking_level=ev.get("walking_level", "보통"),
+                )
+            )
+
+    # 2) 조정 불가 고정 일정은 원본 시간 및 status='kept' 강제 복원, 조정 가능 고정 일정 이동 시 status='proposed' 보정
+    adjustable_moved_ids = set()
+    for b in draft.schedule_blocks:
+        if b.id in fixed_map:
+            ev = fixed_map[b.id]
+            orig_start = ev.get("start_time", b.start_time)
+            orig_end = ev.get("end_time", b.end_time)
+            if not ev.get("is_adjustable", False):
+                b.start_time = orig_start
+                b.end_time = orig_end
+                s_m = _parse_time_to_min(orig_start)
+                e_m = _parse_time_to_min(orig_end)
+                if s_m >= 0 and e_m > s_m:
+                    b.duration_minutes = e_m - s_m
+                b.task_type = "fixed"
+                b.status = "kept"
+                if ev.get("location"):
+                    b.location = ev["location"]
+            else:
+                if b.start_time != orig_start or b.end_time != orig_end:
+                    b.status = "proposed"
+                    adjustable_moved_ids.add(b.id)
+
+    # 3) 조정 불가 고정 일정이 changed_items에 들어갔다면 제거, 조정 가능 이동은 change_type='proposed' 보정
+    non_adjustable_ids = {
+        ev_id for ev_id, ev in fixed_map.items() if not ev.get("is_adjustable", False)
+    }
+    draft.changed_items = [c for c in draft.changed_items if c.id not in non_adjustable_ids]
+    for c in draft.changed_items:
+        if c.id in adjustable_moved_ids:
+            c.change_type = "proposed"
+
+
 def _validate_plan(
     draft: PlannerDraftOutput,
     events: List[Dict[str, Any]],
@@ -594,6 +659,7 @@ def planner_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
             messages.append(HumanMessage(content=retry_msg))
 
         draft = llm.invoke(messages)
+        _enforce_fixed_events(draft, events)
         internal_violations = _validate_plan(draft, events, tasks, today_str, user_requested_rest)
 
         if not internal_violations:
