@@ -232,6 +232,24 @@ def render_card(card: dict):
             f"<span style='color:#555'>{t['tip']}</span></div></div>", unsafe_allow_html=True)
 
 
+def render_cautions(items: list, advice_only: bool = False):
+    """구매 상담 주의 안내 — 안내 문장은 크게, 근거(데이터)는 작게 (12/11: caution_details의 text·basis)"""
+    if not items:
+        return
+    import html
+    rows = []
+    for it in items:
+        it = it if isinstance(it, dict) else {"text": str(it), "basis": ""}
+        basis = (f"<div style='font-size:12px;color:#8A6D1F;margin-top:2px'>근거: {html.escape(it['basis'])}</div>"
+                 if it.get("basis") else "")
+        rows.append(f"<li style='margin:6px 0'>{html.escape(it['text'])}{basis}</li>")
+    title = "알아 두면 좋은 점" if advice_only else "주의 안내"
+    st.markdown(
+        f"<div style='padding:12px 16px;border-radius:12px;background:#FFF6DD;border:1px solid #F3D98B;"
+        f"margin:6px 0 10px;color:#3D3216'><div style='font-weight:700'>⚠️ {title}</div>"
+        f"<ul style='margin:4px 0 0 0;padding-left:20px'>{''.join(rows)}</ul></div>", unsafe_allow_html=True)
+
+
 def render_weather_strip(rows: list):
     """여행 일정: 날짜별 날씨 아이콘 + 예상 걸음 수"""
     if not rows:
@@ -288,8 +306,7 @@ def render_extras(ex: dict):
     if ex.get("briefing_note"):
         st.info(ex["briefing_note"], icon="🌤️")
     render_card(ex.get("card"))
-    if ex.get("cautions"):      # 구매 상담 주의 안내 (12/6 회의: 구매 판단 + 주의 안내)
-        st.warning("**주의 안내**  \n" + "  \n".join(f"- {t}" for t in ex["cautions"]), icon="⚠️")
+    render_cautions(ex.get("cautions"), ex.get("advice_only"))
     render_weather_strip(ex.get("weather_strip"))
     render_evidence(ex.get("evidence"), show_metrics=not ex.get("card"))
     if ex.get("table"):

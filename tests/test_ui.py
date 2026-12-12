@@ -61,7 +61,7 @@ def test_result_tables_by_scenario():
                                                                 "schedule_blocks": []},
          "context_data": {"calendar_events": [], "data_sources": {"weather": "live"}}}
     out = ui.result_tables(v)
-    assert out["briefing_note"] == "맑음, 파스 챙기세요" and out["table_title"] == "일정 전후 비교"
+    assert out["briefing_note"] == "맑음, 파스 챙기세요" and out["table_title"] == "오늘 일정 (원래대로 유지)"   # 12/9: 재배치안 없음
     trip = ui.result_tables({"request_type": "trip_planning", "draft_proposal": {"days": [
         {"date": "2026-12-01", "day_label": "1일 차", "walking_level": "많음",
          "schedule_blocks": [{"title": "후시미 이나리", "start_time": "09:00", "end_time": "11:00"}]}]}})
@@ -233,7 +233,7 @@ def test_purchase_screen_shows_distance_tomorrow_transport_and_cautions():
     out = ui.result_tables({"request_type": "purchase_consultation", "context_data": FIELDS_CTX, "draft_proposal": p})
     text = " ".join(out["card"]["lines"])
     assert "17.5km" in text and "내일 이동: 🚶 도보 1 · 🚃 대중교통 1" in text
-    assert out["cautions"] == ["두리안을 먹은 날은 술을 피하는 게 좋다고 알려져 있어요.", "길거리 얼음은 주의하세요."]
+    assert [c["text"] for c in out["cautions"]] == ["두리안을 먹은 날은 술을 피하는 게 좋다고 알려져 있어요.", "길거리 얼음은 주의하세요."]
     assert [c["type"] for c in out["evidence"]["charts"]] == ["days", "hourly", "activity"]
     assert out["evidence"]["charts"][1]["rows"][0] == {"시각": "09시", "걸음 수": 1234, "구분": "실제"}
 
@@ -266,6 +266,56 @@ def test_transport_distance_km_shows_in_table_card_and_tomorrow():
     card = ui.condition_card({"request_type": "purchase_consultation", "context_data": ctx})
     assert "내일 이동: 🚶 도보 1 · 🚃 대중교통 1 · 예상 7.2km" in " ".join(card["lines"])
     assert ui.tomorrow_preview(ctx)["transport"] == "🚶 도보 1 · 🚃 대중교통 1 · 예상 7.2km"
+
+
+# ---------- 12/9 리드 피드백 ----------
+def test_keep_original_shows_original_schedule_as_kept():
+    events = DEMO_EV_CTX["calendar_events"]
+    base = {"request_type": "morning_briefing", "context_data": DEMO_EV_CTX,
+            "draft_proposal": {"schedule_blocks": [{"id": "a", "start_time": "11:00", "end_time": "12:00"}]}}
+    out = ui.result_tables(dict(base, critic_verdict="keep_original"))
+    assert out["table_title"] == "오늘 일정 (원래대로 유지)" and len(out["table"]) == len(events)
+    assert {r["변경"] for r in out["table"]} == {"유지"} and out["table"][0]["원래"] == out["table"][0]["새 일정"]
+    passed = ui.result_tables(dict(base, critic_verdict="pass"))
+    assert passed["table_title"] == "일정 전후 비교" and "빠짐" in {r["변경"] for r in passed["table"]}
+    empty = ui.result_tables(dict(base, draft_proposal={}, critic_verdict="pass"))
+    assert {r["변경"] for r in empty["table"]} == {"유지"}            # 제안이 비어도 '빠짐' 대신 '유지'
+
+
+def test_activity_title_names_data_source():
+    rec = lambda kind: {"date": "2026-12-01", "steps": 5000, "sleep_type": kind}
+    mixed = {"data_sources": {"biometrics": "demo+samsung_health"},
+             "biometrics": {"recent": [rec("samsung_health"), dict(rec("manual"), date="2026-12-02")]}}
+    assert ui.activity_title(mixed).endswith("(여행 전: 삼성 헬스 · 여행 중: 시연 값)")
+    demo = {"data_sources": {"biometrics": "demo"}, "biometrics": {"recent": [rec("manual")]}}
+    assert ui.activity_title(demo).endswith("(시연 값)")
+    live = {"data_sources": {"biometrics": "live", "samsung_health": "live"}, "biometrics": {"recent": [rec("manual")]}}
+    assert ui.activity_title(live).endswith("(삼성 헬스)")
+    ev = ui.evidence({"request_type": "morning_briefing", "context_data": dict(FIELDS_CTX, **mixed)})
+    assert ev["charts"][-1]["title"].endswith("여행 중: 시연 값)")
+
+
+# ---------- 12/11 구매 에이전트 연결: 주의 안내 근거 분리, advice_only ----------
+def test_caution_items_split_text_and_basis():
+    p = {"cautions": ["두리안을 먹은 날에는 술을 피하는 게 좋다고 알려져 있어요. (근거: 오늘 먹은 것 12:30 두리안)",
+                      "그냥 문장"]}
+    assert ui.caution_items(p) == [{"text": "두리안을 먹은 날에는 술을 피하는 게 좋다고 알려져 있어요.",
+                                    "basis": "오늘 먹은 것 12:30 두리안"},
+                                   {"text": "그냥 문장", "basis": ""}]
+    d = {"cautions": ["x (근거: y)"], "caution_details": [{"signal": "음식", "text": "안내", "basis": "근거"}]}
+    assert ui.caution_items(d) == [{"text": "안내", "basis": "근거"}]        # details가 있으면 우선
+    assert ui.caution_texts(p)[0].endswith("알려져 있어요.")
+    out = ui.result_tables({"request_type": "purchase_consultation", "context_data": {},
+                            "draft_proposal": dict(p, advice_only=True, decision="hold")})
+    assert out["advice_only"] is True and out["cautions"][0]["basis"] == "오늘 먹은 것 12:30 두리안"
+
+
+def test_tomorrow_without_times_is_not_shown_as_zero_steps():
+    import copy
+    ctx = copy.deepcopy(FIELDS_CTX)
+    ctx["trip_schedule"][1]["events"] = [{"title": "도톤보리", "walking_level": "많음"}]     # 시간 없음
+    card = ui.condition_card({"request_type": "purchase_consultation", "context_data": ctx})
+    assert "내일 예상" not in " ".join(card["lines"]) and ui.tomorrow_preview(ctx) is None
 
 
 # ---------- streamlit_app (AppTest + 가짜 그래프) ----------

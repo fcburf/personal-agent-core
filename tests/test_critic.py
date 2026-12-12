@@ -297,6 +297,19 @@ def test_recall_text_shows_summary_tips_and_questions():
     assert "\n\n편할 때 답해" in t
 
 
+# ---------- 12/11 advice_only (구매 요청이 아닌 질문) ----------
+def test_advice_only_message_leads_with_caution_not_hold():
+    p = {"decision": "hold", "advice_only": True, "recommended": None,
+         "revisit_condition": "사고 싶은 물건이 생기면 다시 물어봐 주세요",
+         "cautions": ["두리안을 먹은 날에는 술을 피하는 게 좋다고 알려져 있어요. (근거: 오늘 먹은 것 12:30 두리안)",
+                      "오늘 낮 기온이 높아요. (근거: 날씨 맑음 34℃)"]}
+    t = cn._purchase_text(p, {})
+    assert t.startswith("결론: 두리안을 먹은 날에는") and "보류" not in t and "(근거:" not in t
+    assert "1가지" in t
+    assert "주의할 점이 보이지 않아요" in cn._purchase_text(dict(p, cautions=[]), {})
+    assert cr.check_purchase(p, {}) == []                       # PD1·PB5 통과
+
+
 def purchase_state(p=None, ctx=None):
     return {"request_type": "purchase_consultation", "draft_proposal": p or advise(),
             "context_data": ctx or demo_context(), "messages": [], "rejected_history": []}
