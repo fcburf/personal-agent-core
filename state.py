@@ -65,11 +65,17 @@ class PurchaseProposal(TypedDict, total=False):
     impulse_signals: List[str]              # 충동 신호 (심야, 수면 부족, 주간 지출 초과, 동일 카테고리 후회)
     evidence: List[str]                     # 근거로 쓴 이력·데이터
     revisit_at: Optional[str]               # 보류 시 재검토 날짜 YYYY-MM-DD (PD1)
+    cautions: List[str]                     # 주의 안내 문장 (사지 않아도 되는 조언 포함, 추천·보류 모두. Critic PB5)
+    caution_details: List[Dict[str, Any]]   # [{signal(condition/transport/meals/weather/destination), text, basis}]
+    advice_only: bool                       # 구매 요청이 아니라 주의 안내만 한 경우 True (decision='hold', recommended=None)
 
 class RecallResult(TypedDict, total=False):
     """저녁 회고 — 회상 인터뷰(서경)"""
     purchase_id: int                        # purchase_history.id
-    recall_stage: Literal["first_run", "1_week", "1_month"]
+    recall_stage: Literal["first_run", "1_week", "1_month", "daily"]   # daily = 당일 회고 (12/7 확정)
+    summary: str                            # [당일] 오늘 돌아보는 문장 (데이터 값 그대로, RB3)
+    tomorrow_tips: List[Dict[str, str]]     # [당일] [{target: "일정"|"구매", text, basis}] → 다음 날 브리핑·구매 상담이 읽음
+    facts: Dict[str, Any]                   # [당일] 회고에 쓴 숫자 원본 (걸음 수·수면·지출·먹은 것·내일 일정)
     questions: List[str]                    # 한 번에 2개 이하 (RC1)
     satisfaction: Optional[int]             # 1~5, 답하지 않으면 None
     reason_tags: List[str]

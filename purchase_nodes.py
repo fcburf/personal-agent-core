@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 from categories import DEFAULT_CATEGORY, PURCHASE_CATEGORIES, URGENT_NEED_EXAMPLES, normalize_category
+from purchase_cautions import advice_only_proposal, build_cautions, signal_evidence   # 주의 안내 (12/6 확장)
 from config import llm_large, llm_small
 from state import get_last_user_message
 from contextlib import closing
@@ -40,7 +41,9 @@ DUPLICATE_LOOKBACK_DAYS = 7      # PA4: 최근 같은 품목 구매 확인 기�
 
 # 시연용 고정 환율 (1 외화 = N원). 실제 환율이 아니므로 .env의 FX_JPY_KRW 등으로 덮어쓸 것.
 # 여행 예산(trip.currency)과 상품 가격(product.currency)의 통화가 다를 때만 쓴다.
-_FX_DEFAULT_TO_KRW = {"KRW": 1.0, "JPY": 9.5, "USD": 1400.0}
+# 여행지를 고정하지 않도록 자주 쓰는 통화를 함께 둔다. 목록에 없는 통화는 FX_<통화>_KRW 로 넣으면 되고,
+# 환율을 모르면 예산 비교를 건너뛰고 "예산 비교 불가"로 알린다 (금액을 지어내지 않음).
+_FX_DEFAULT_TO_KRW = {"KRW": 1.0, "JPY": 9.5, "USD": 1400.0, "THB": 40.0, "EUR": 1500.0, "VND": 0.055, "TWD": 43.0}
 
 
 def _fx_to_krw(currency: str) -> Optional[float]:
@@ -59,9 +62,13 @@ def convert_currency(amount: float, from_cur: str, to_cur: str) -> Optional[floa
     from_cur, to_cur = (from_cur or "").upper(), (to_cur or "").upper()
     if not from_cur or not to_cur or from_cur == to_cur:
         return float(amount)
-    if "THB" in {from_cur,to_cur}:
+    if "THB" in {from_cur, to_cur} and os.getenv("PURCHASE_FX_LIVE", "on").lower() != "off":
+        # 실시간 환율(예정 님 purchase_fx_runtime). 조회가 안 되면(오프라인·차단) 아래 고정 환율표로 이어서 계산한다.
+        # 테스트·녹화처럼 결과가 매번 같아야 할 때는 .env에 PURCHASE_FX_LIVE=off
         from purchase_fx_runtime import converted
-        return converted(amount,from_cur,to_cur)[0]
+        live = converted(amount, from_cur, to_cur)[0]
+        if live is not None:
+            return live
     a, b = _fx_to_krw(from_cur), _fx_to_krw(to_cur)
     if not a or not b:
         return None
@@ -75,6 +82,11 @@ class PurchaseIntent(BaseModel):
     item: str = Field(description="사용자가 사려는 품목을 일반 명사로 (예: '다리 피로 회복 패치')")
     category: str = Field(description=f"다음 중 하나: {', '.join(PURCHASE_CATEGORIES)}")
     purchase_context: str = Field(description="사용자가 말한 구매하려던 이유·상황 한 줄. 사용자가 말하지 않은 내용은 넣지 말 것")
+    wants_purchase: bool = Field(
+        default=True,
+        description="사용자가 물건을 사려고 하거나 살지 말지 묻는가. '두리안 먹었는데 술 마셔도 돼?'처럼 "
+                    "살 물건 없이 조언·주의할 점만 묻는 경우에만 False",
+    )
     relevant_product_ids: List[str] = Field(
         default_factory=list,
         description="제공된 상품 목록 중 이번 고민과 관련된 상품 id. 사용자가 특정 상품만 물었으면 그 상품만",
@@ -463,6 +475,11 @@ def purchase_advisor_node(state: Dict[str, Any]) -> Dict[str, Any]:
         intent = parse_purchase_intent(user_message, products)
     category = intent["category"]
 
+    # 구매 요청이 아니면(조언만 구함) 상품 비교 없이 주의 안내만 한다 (12/6 구매 상담 확장)
+    if not intent.get("wants_purchase", True):
+        print(" -> 구매 요청이 아님: 주의 안내만 작성")
+        return {"draft_proposal": advice_only_proposal(state, ctx, intent)}
+
     # ② 같은 카테고리 이력만
     history = related_purchase_records(spending, category)
     rejected = rejected_for_category(state.get("rejected_history") or [], category)
@@ -500,6 +517,19 @@ def purchase_advisor_node(state: Dict[str, Any]) -> Dict[str, Any]:
         return needed, cands, bcheck
 
     needed_units, candidates, budget_check = table_for(DEFAULT_DAILY_USAGE)
+
+    # 후보 넓히기: 사용자가 콕 집은 상품만 남겼는데(candidate_pool) 그 상품을 권할 수 없으면(예산 초과 PA1,
+    # 같은 상황에서 이미 거절 PD2) 같은 상담 범위의 다른 상품까지 넓혀서 대안을 찾는다.
+    # 평소에는 예정 님 필터 그대로(집은 상품만 비교)이고, 이 경우에만 넓힌다.
+    widened_from = None
+    if candidates and not any(c["selectable"] for c in candidates) and not is_modify:
+        wider = [p for p in products if str(p.get("id")) in relevant_ids] if relevant_ids else []
+        if not wider:
+            wider = [p for p in products if normalize_category(p.get("category")) == category]
+        if len(wider) > len(pool):
+            widened_from = [c["name"] for c in candidates]
+            pool = wider
+            needed_units, candidates, budget_check = table_for(DEFAULT_DAILY_USAGE)
     choice = None
     if candidates:
         choice = choose_with_llm(user_message, intent, candidates, schedule, days, budget_check,
@@ -562,6 +592,9 @@ def purchase_advisor_node(state: Dict[str, Any]) -> Dict[str, Any]:
     duplicates = recent_duplicates(history, [c["name"] for c in candidates] + [intent["item"]], today_str)
     for r in duplicates:
         evidence.append(f"spending.records: 최근 구매 '{r.get('item_name')}' ({r.get('purchase_date')}) — 중복 구매 여부 확인 필요")
+    if widened_from:
+        evidence.append(f"후보 넓힘: 요청한 상품({', '.join(str(n) for n in widened_from)})은 예산 초과 또는 이미 거절한 추천이라 "
+                        "같은 용도의 다른 상품까지 비교")
     for h in rejected:
         evidence.append(f"rejected_history: 같은 카테고리 추천 거절 (이유: {', '.join(h.get('reject_reason_tags') or []) or h.get('feedback') or '미기재'})")
 
@@ -637,6 +670,10 @@ def purchase_advisor_node(state: Dict[str, Any]) -> Dict[str, Any]:
     criteria = [c for c in (choice or {}).get("criteria", []) if c] or (
         ["남은 일정 도보량", "여행 예산", "매당 가격"] if intent["usage_driver"] == "walking_days" else ["여행 예산", "가격"])
 
+    # 주의 안내 (컨디션·이동·오늘 먹은 것·날씨·여행지 신호 → 사지 않아도 되는 조언 포함, 추천·보류 모두)
+    advice = build_cautions(user_message, ctx, intent["item"])
+    evidence += signal_evidence(advice["signals"])
+
     proposal = {
         "decision": decision,
         "item": intent["item"],
@@ -649,6 +686,9 @@ def purchase_advisor_node(state: Dict[str, Any]) -> Dict[str, Any]:
         "impulse_signals": impulse_signals,
         "evidence": evidence,
         "revisit_at": _tomorrow(today_str) if decision == "hold" else None,
+        "cautions": advice["cautions"],                 # 주의 안내 문자열 목록 (Critic PB5 검사 대상)
+        "caution_details": advice["caution_details"],   # [{signal, text, basis}]
+        "signals": advice["signals"],                   # 이번 상담이 본 상황 신호 원본
         # --- 아래는 PurchaseProposal 기본 칸 외에 Critic·화면이 쓰기 좋게 덧붙인 값 ---
         "revisit_condition": revisit_condition if decision == "hold" else None,
         "hold_reasons": hold_reasons,
