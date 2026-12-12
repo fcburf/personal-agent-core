@@ -291,7 +291,6 @@ def _find_free_break_slot(
             occupied.append((s_m, e_m))
     occupied.sort()
 
-    # 선호 시간대(점심 12:00~14:00, 오후 휴식 17:00~19:00) 우선 확인 후 전체 빈 슬롯 탐색
     preferred_starts = [12 * 60, 12 * 60 + 30, 13 * 60, 17 * 60, 17 * 60 + 30, 18 * 60]
     for cand_s in preferred_starts:
         cand_e = cand_s + duration
@@ -385,7 +384,6 @@ def _enforce_fixed_events(
     for b in sorted(non_break_blocks, key=lambda x: (0 if x.task_type == "fixed" else 1, _parse_time_to_min(x.start_time))):
         b_s = _parse_time_to_min(b.start_time)
         b_e = _parse_time_to_min(b.end_time)
-        # 고정 일정과 겹치는 일반 블록은 중복 충돌(A4) 방지를 위해 제거(LLM 재시도 시 재배치됨)
         if b.task_type != "fixed" and any(
             not (b_e <= _parse_time_to_min(k.start_time) or b_s >= _parse_time_to_min(k.end_time))
             for k in kept_non_break
@@ -755,7 +753,8 @@ def planner_agent_node(state: Dict[str, Any]) -> Dict[str, Any]:
             messages.append(HumanMessage(content=retry_msg))
 
         draft = llm.invoke(messages)
-        _enforce_fixed_events(draft, events)
+        if attempt == PLANNER_MAX_ATTEMPTS:
+            _enforce_fixed_events(draft, events)
         internal_violations = _validate_plan(draft, events, tasks, today_str, user_requested_rest)
 
         if not internal_violations:
