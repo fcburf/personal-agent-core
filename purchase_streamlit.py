@@ -20,6 +20,23 @@ def _links(*args, **kwargs):
     return None
 
 
+def _pack_description(product):
+    """Return verified pack contents; omit unknown or invalid counts."""
+    from math import isfinite
+    count=product.get('unit_count')
+    if isinstance(count,bool) or not isinstance(count,(int,float)) or not isfinite(count) or count<=0:
+        return None
+    unit=str(product.get('unit') or '').strip()
+    return f"{count:g}"+(f" {unit}" if unit else '')
+
+
+def _quantity_caption(product,quantity):
+    if product.get('reusable'):
+        return f"수량 {quantity}개"
+    contents=_pack_description(product)
+    return f"수량 {quantity}포장"+(f" · 포장당 {contents}" if contents else '')
+
+
 def render_purchase_panel(payload,key='purchase'):
     ctx=payload['context'];proposal=payload['proposal']
     st.markdown('**추천 상품**')
@@ -65,7 +82,7 @@ def render_purchase_panel(payload,key='purchase'):
                 if isinstance(converted,(int,float)) and budget_cur and budget_cur!=p.get('currency'):
                     st.caption(f"약 {converted:,.0f} {budget_cur}")
                 unit=p.get('unit') or ('개' if p.get('reusable') else '매')
-                st.caption(f"수량 {quantity}개" if p.get('reusable') else f"수량 {quantity}포장 · 포장당 {p.get('unit_count')} {unit}")
+                st.caption(_quantity_caption(p,quantity))
                 if p.get('note'):
                     st.write(str(p['note']))
                 quantity_row=next((q for q in ev['quantities'] if q['name']==p.get('name')),None)
@@ -123,7 +140,8 @@ def render_browser(context,key='purchase_browser'):
                     with c2:
                         st.markdown('**'+p['name']+'**')
                         price=p.get('price')
-                        st.write('가격 미확인' if price is None else f"{price:,} {p['currency']} / {p['unit_count']}{p['unit']}")
+                        contents=_pack_description(p)
+                        st.write('가격 미확인' if price is None else f"{price:,} {p['currency']}"+(f" / {contents}" if contents else ''))
                         st.write('제품 무게 미확인' if p.get('weight_g') is None else f"제품 무게 {p['weight_g']}g ({p.get('weight_scope')})")
                         if p.get('dimensions_mm'):st.caption('치수(mm): '+str(p['dimensions_mm'])+' · '+str(p.get('dimensions_scope')))
                         st.caption('전원: '+p['power_type'])
